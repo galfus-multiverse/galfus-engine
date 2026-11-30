@@ -72,6 +72,18 @@ fn shadow_cull_mode(topology: PrimitiveTopology3D, side: MaterialSide3D) -> Opti
     }
 }
 
+fn shadow_depth_stencil_for_topology(
+    topology: PrimitiveTopology3D,
+    base: &wgpu::DepthStencilState,
+) -> wgpu::DepthStencilState {
+    let mut state = base.clone();
+    if !topology.is_triangle() {
+        // WebGPU requires DepthBiasState to be zeroed for non-triangle topologies.
+        state.bias = wgpu::DepthBiasState::default();
+    }
+    state
+}
+
 fn create_shadow_render_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -117,7 +129,10 @@ fn create_shadow_render_pipeline(
             unclipped_depth: false,
             conservative: false,
         },
-        depth_stencil: Some(depth_stencil.clone()),
+        depth_stencil: Some(shadow_depth_stencil_for_topology(
+            options.topology,
+            depth_stencil,
+        )),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
