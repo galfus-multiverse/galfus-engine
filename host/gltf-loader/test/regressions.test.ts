@@ -161,4 +161,13 @@ describe('glTF regressions', () => {
       resolveViewerAlphaMode({ name: 'smoke', alphaMode: 'BLEND' }, 0, new Uint8Array([1]))
     ).toBe('BLEND');
   });
+
+  it('avoids literal optional or Node-builtin dynamic imports that break Vite import-analysis', async () => {
+    const resolverSrc = await Bun.file(
+      new URL('../src/decoders/resolver.ts', import.meta.url)
+    ).text();
+    const indexSrc = await Bun.file(new URL('../src/index.ts', import.meta.url)).text();
+    expect(resolverSrc).not.toMatch(/(?<!typeof\s)import\([^)]*['"]draco3d['"]/);
+    expect(indexSrc).not.toMatch(/(?<!typeof\s)import\([^)]*['"]node:/);
+  });
 });

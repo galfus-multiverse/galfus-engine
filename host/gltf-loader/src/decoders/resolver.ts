@@ -88,26 +88,11 @@ export async function resolveDecoders(
       resolved.draco = userDecoders['draco'] as DracoDecoder;
     } else if (cachedDracoDecoder) {
       resolved.draco = cachedDracoDecoder;
-    } else {
-      // Attempt dynamic on-demand import if available in runtime
-      try {
-        const dynamicModule = (await import(/* @vite-ignore */ 'draco3d' as string).catch(
-          () => null
-        )) as { createDecoderModule?: () => Promise<unknown> } | null;
-        if (dynamicModule?.createDecoderModule) {
-          // Wrapped adapter if draco3d is present in environment
-          // (Can be populated when package is installed)
-        }
-      } catch {
-        // Ignored; handled below if strictly required
-      }
-
-      if (!resolved.draco && required.includes('KHR_draco_mesh_compression')) {
-        throw new Error(
-          'glTF asset requires "KHR_draco_mesh_compression", but no Draco decoder is registered. ' +
-            'Provide one via ModelImportOptions.decoders or registerGlobalDracoDecoder().'
-        );
-      }
+    } else if (required.includes('KHR_draco_mesh_compression')) {
+      throw new Error(
+        'glTF asset requires "KHR_draco_mesh_compression", but no Draco decoder is registered. ' +
+          'Provide one via ModelImportOptions.decoders or registerGlobalDracoDecoder().'
+      );
     }
   }
 

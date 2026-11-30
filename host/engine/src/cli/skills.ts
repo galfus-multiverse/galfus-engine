@@ -1,5 +1,5 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, writeFile } from 'fs/promises';
+import { resolve } from 'path';
 import skillsBundle from './skills-bundle.json';
 import type { ProjectConfig } from './templates';
 

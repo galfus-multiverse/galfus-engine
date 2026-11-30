@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { createHash } from 'crypto';
+import { readFile, writeFile } from 'fs/promises';
+import { basename, resolve } from 'path';
 
 function fail(message: string): never {
   throw new Error(message);
