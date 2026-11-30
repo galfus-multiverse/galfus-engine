@@ -132,9 +132,7 @@ pub(crate) fn execute_frame(
                     let surface_tex = surface
                         .acquire_current_texture()
                         .map_err(|e| MultiverseError::InvalidConfig(e.to_string()))?;
-                    let view = surface_tex
-                        .texture
-                        .create_view(&wgpu::TextureViewDescriptor::default());
+                    let view = surface.create_texture_view(&surface_tex.texture);
                     let format = surface.format();
                     let size = surface.size();
                     surface_textures.insert(*window_id, surface_tex);
