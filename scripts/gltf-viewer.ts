@@ -12,8 +12,8 @@
  *   bun scripts/gltf-viewer.ts <path-to-model> [options]
  */
 
-import { existsSync, statSync } from 'node:fs';
-import { basename } from 'node:path';
+import { existsSync, statSync } from 'fs';
+import { basename } from 'path';
 import {
   type AnimationPlayer3DComponent,
   type Camera3DComponent,

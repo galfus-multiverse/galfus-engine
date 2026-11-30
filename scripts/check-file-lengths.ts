@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { readFile } from 'fs/promises';
+import { existsSync } from 'fs';
 
 type Exception = { path: string; reason: string };
 type Config = { maxLines: number; exceptions: Exception[] };

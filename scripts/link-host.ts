@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
+import { resolve } from 'path';
 
 const rootDir = resolve(import.meta.dir, '..');
 const hostDir = resolve(rootDir, 'host');

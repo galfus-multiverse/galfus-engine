@@ -47,3 +47,31 @@ fn shadow_shader_applies_morphs_before_skinning() {
     assert!(SHADOW_SHADER.contains("apply_morph_position(vertex_index, &local_pos)"));
     assert!(SHADOW_SHADER.contains("if (bone_count > 0u)"));
 }
+
+#[test]
+fn non_triangle_shadow_topologies_zero_depth_bias() {
+    let base = wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: true,
+        depth_compare: wgpu::CompareFunction::GreaterEqual,
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState {
+            constant: -3,
+            slope_scale: -3.5,
+            clamp: 0.0,
+        },
+    };
+
+    for topology in PrimitiveTopology3D::ALL {
+        let resolved = shadow_depth_stencil_for_topology(topology, &base);
+        if topology.is_triangle() {
+            assert_eq!(resolved.bias.constant, -3);
+            assert_eq!(resolved.bias.slope_scale, -3.5);
+            assert_eq!(resolved.bias.clamp, 0.0);
+        } else {
+            assert_eq!(resolved.bias.constant, 0);
+            assert_eq!(resolved.bias.slope_scale, 0.0);
+            assert_eq!(resolved.bias.clamp, 0.0);
+        }
+    }
+}

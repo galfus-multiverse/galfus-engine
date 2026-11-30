@@ -320,10 +320,12 @@ pub fn realm_3d_raycast(
 }
 
 #[napi(js_name = "realm3dCreateSkin")]
-pub fn realm_3d_create_skin(realm_id: u32, skin_id: u32, desc_json: String) -> Result<()> {
-    let c = std::ffi::CString::new(desc_json)
-        .map_err(|e| Error::new(Status::InvalidArg, e.to_string()))?;
-    check_ffi_res(unsafe { crate::galfus_realm_3d_create_skin(realm_id, skin_id, c.as_ptr()) })
+pub fn realm_3d_create_skin(env: Env, realm_id: u32, skin_id: u32, desc: JsUnknown) -> Result<()> {
+    let desc_json = js_to_c_string(&env, Some(desc))?
+        .ok_or_else(|| Error::new(Status::InvalidArg, "desc cannot be null"))?;
+    check_ffi_res(unsafe {
+        crate::galfus_realm_3d_create_skin(realm_id, skin_id, desc_json.as_ptr())
+    })
 }
 
 #[napi(js_name = "realm3dDestroySkin")]
@@ -333,13 +335,16 @@ pub fn realm_3d_destroy_skin(realm_id: u32, skin_id: u32) -> Result<()> {
 
 #[napi(js_name = "realm3dSetIkConstraint")]
 pub fn realm_3d_set_ik_constraint(
+    env: Env,
     realm_id: u32,
     ik_id: u32,
-    constraint_json: String,
+    constraint: JsUnknown,
 ) -> Result<()> {
-    let c = std::ffi::CString::new(constraint_json)
-        .map_err(|e| Error::new(Status::InvalidArg, e.to_string()))?;
-    check_ffi_res(unsafe { crate::galfus_realm_3d_set_ik_constraint(realm_id, ik_id, c.as_ptr()) })
+    let constraint_json = js_to_c_string(&env, Some(constraint))?
+        .ok_or_else(|| Error::new(Status::InvalidArg, "constraint cannot be null"))?;
+    check_ffi_res(unsafe {
+        crate::galfus_realm_3d_set_ik_constraint(realm_id, ik_id, constraint_json.as_ptr())
+    })
 }
 
 #[napi(js_name = "realm3dSetIkTarget")]

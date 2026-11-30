@@ -1,5 +1,5 @@
 // Regenerate the distributable PNG and its browser-safe embedded representation.
-import { writeFileSync } from 'node:fs';
+import { writeFileSync } from 'fs';
 import { PNG } from 'pngjs';
 
 type Rgba = [number, number, number, number];

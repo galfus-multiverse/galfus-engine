@@ -1,5 +1,5 @@
-import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { homedir } from 'os';
+import { resolve } from 'path';
 
 interface ViewerArgs {
   filePath?: string;

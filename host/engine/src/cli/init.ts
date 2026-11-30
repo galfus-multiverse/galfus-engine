@@ -1,7 +1,7 @@
 import { cancel, intro, isCancel, log, outro, select, spinner, text } from '@clack/prompts';
-import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { existsSync } from 'fs';
+import { mkdir, writeFile } from 'fs/promises';
+import { resolve } from 'path';
 import { scaffoldAgentFiles } from './skills';
 import {
   createGitIgnore,

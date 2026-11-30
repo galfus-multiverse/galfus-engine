@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync } from 'fs';
+import { resolve } from 'path';
+import { spawnSync } from 'child_process';
 import { createPackageJson } from '../src/cli/templates';
 
 const engineRoot = resolve(import.meta.dir, '..');

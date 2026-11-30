@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import fs from 'fs';
 import { describe, expect, it } from 'bun:test';
 import type { GalfusEngine, GpuTextureDesc, TextureUpdateDesc } from '@galfus/transport-types';
 import { ResourceManager } from '../src/resources/index';

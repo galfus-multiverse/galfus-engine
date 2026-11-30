@@ -32,6 +32,10 @@ export interface GltfLoadOptions extends ModelImportOptions {
   resolveMaterialAlphaMode?: GltfMaterialAlphaModeResolver;
 }
 
+async function loadNodeBuiltin<T>(specifier: string): Promise<T> {
+  return (await import(/* @vite-ignore */ specifier)) as T;
+}
+
 /**
  * Resolves source input into a contiguous Uint8Array byte buffer.
  */
@@ -52,7 +56,7 @@ async function resolveSourceBytes(source: Uint8Array | ArrayBuffer | string): Pr
 
   // Node.js or Bun local filesystem path
   if (typeof process !== 'undefined' && process.versions?.node) {
-    const { readFile } = await import('node:fs/promises');
+    const { readFile } = await loadNodeBuiltin<typeof import('fs/promises')>('fs/promises');
     const nodeBuf = await readFile(source);
     return new Uint8Array(nodeBuf.buffer, nodeBuf.byteOffset, nodeBuf.byteLength);
   }
@@ -126,7 +130,7 @@ export async function loadGltfAsset(
       if (/^https?:\/\//i.test(source)) {
         externalResolver = async (uri) => resolveSourceBytes(new URL(uri, source).href);
       } else if (typeof process !== 'undefined' && process.versions?.node) {
-        const path = await import('node:path');
+        const path = await loadNodeBuiltin<typeof import('path')>('path');
         externalResolver = async (uri) =>
           resolveSourceBytes(path.resolve(path.dirname(source), decodeURIComponent(uri)));
       }

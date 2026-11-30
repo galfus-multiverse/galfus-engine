@@ -3,9 +3,9 @@ import {
   type NativePlatform,
   resolveNativePlatform
 } from '@galfus/transport-types';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { spawnSync } from 'child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
+import { basename, dirname, extname, join, resolve } from 'path';
 
 export interface BuildOptions {
   entry?: string;
