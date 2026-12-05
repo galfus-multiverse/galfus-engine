@@ -13,6 +13,7 @@ bun demo --list
 
 # Run a specific demo by ID or alias
 bun demo 3d5
+bun demo 3d16
 bun demo phys3d2
 bun demo tutorial
 bun demo ui3
@@ -42,5 +43,7 @@ press Escape to close the top layer or exit when no layer is open. `ui5` exercis
 2. **User Interface (`ui1` .. `ui8`)**
 3. **Physics & Anchors (`anchor1`, `phys3d1` .. `phys3d4`, `phys2d1` .. `phys2d4`)**
 4. **Multiverse (`mv1`, `mv2`, `mv3`, `mv4`)**
-5. **Realm 3D (`3d1` .. `3d15`)**
+5. **Realm 3D (`3d1` .. `3d16`)**
 6. **Realm 2D & Animation (`2d1` .. `2d4`, `anim1`, `anim2`)**
+
+`3d16` tests the generic editable-mesh foundation: press **1** to dig, **2** to raise, **R** to flatten, **U** to unload or reload the right region, **B** to reset the physics balls, and **O** to toggle camera orbit. Left and right arrows rotate the camera; Escape exits. The demo builds meshes directly and does not implement voxel storage or planet generation.

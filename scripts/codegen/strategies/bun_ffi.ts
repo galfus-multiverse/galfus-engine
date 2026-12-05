@@ -407,6 +407,12 @@ export class BunFfiStrategy implements CodegenStrategy {
       lines.push(`  /** ${fn.doc} */`);
       lines.push(`  ${fn.methodName}(${params}): ${retType} {`);
 
+      if (fn.methodName === 'realm3dCreateGeometry') {
+        lines.push(
+          "    if (!Number.isSafeInteger(vertexDataLen) || vertexDataLen < 0 || vertexDataLen > vertexData.byteLength || !Number.isSafeInteger(indexCount) || indexCount < 0 || indexCount > indices.length) throw new GalfusError('Geometry buffer length exceeds the supplied array');"
+        );
+      }
+
       const ffiArgs: string[] = [];
       for (const p of fn.params) {
         if (p.out && isNativeStruct(p.type)) {
@@ -441,7 +447,7 @@ export class BunFfiStrategy implements CodegenStrategy {
           ffiArgs.push(`bunPtr(_${p.name}_buf)`);
         } else if (p.type === 'ptr' || isBuffer(p.type)) {
           lines.push(
-            `    const _${p.name}_ptr = ArrayBuffer.isView(${p.name}) ? bunPtr(${p.name} as any) : ${p.name};`
+            `    const _${p.name}_ptr = ArrayBuffer.isView(${p.name}) ? (${p.name}.byteLength ? bunPtr(${p.name} as any) : null) : ${p.name};`
           );
           ffiArgs.push(`_${p.name}_ptr`);
         } else {

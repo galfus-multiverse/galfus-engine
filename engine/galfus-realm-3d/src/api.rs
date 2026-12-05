@@ -118,9 +118,12 @@ impl Realm3DContext {
         }
     }
 
-    /// Registers or updates a `Geometry3D`.
-    pub fn create_geometry(&mut self, id: u32, geometry: Geometry3D) -> RealmResult<()> {
+    /// Registers or updates a `Geometry3D` and commits dependent TriMesh shapes atomically.
+    pub fn create_geometry(&mut self, id: u32, mut geometry: Geometry3D) -> RealmResult<()> {
         validate_id(id)?;
+        crate::geometry_validation::validate_geometry(&geometry)?;
+        let colliders = self.prepare_geometry_colliders(id, &geometry)?;
+        geometry.aabb = galfus_realm_3d_resources::aabb::Aabb::from_vertices(&geometry.vertices);
         self.geometries.insert(id, (geometry, None));
         let geometry = self.geometries[&id].0.clone();
         let target_count = geometry.morph_targets.len();
@@ -147,6 +150,7 @@ impl Realm3DContext {
             }
             entry.5 = None;
         }
+        self.commit_geometry_colliders(colliders);
         self.dirty = true;
         Ok(())
     }
@@ -452,14 +456,14 @@ impl Realm3DContext {
         Ok(())
     }
 
-    /// Destroys an existing `Geometry3D`.
+    /// Destroys geometry and removes dependent physical shapes, retaining logical colliders.
     pub fn destroy_geometry(&mut self, id: u32) -> RealmResult<()> {
         self.geometries
             .remove(&id)
-            .map(|_| {
-                self.dirty = true;
-            })
-            .ok_or_else(|| not_found(self.id, "Geometry", id))
+            .ok_or_else(|| not_found(self.id, "Geometry", id))?;
+        self.remove_geometry_collider_shapes(id);
+        self.dirty = true;
+        Ok(())
     }
 
     /// Destroys an existing `Model3D` and its skeletal bone palette if present.

@@ -84,6 +84,40 @@ runtime.on('tick', ({ dt }) => {
 runtime.start();
 ```
 
+Custom 3D geometry can be replaced without changing its ID or recreating its models:
+
+```typescript
+realm3d.updateGeometry(geometryId, {
+  positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+  indices: new Uint32Array([0, 1, 2])
+});
+```
+
+The host copies the supplied arrays and uploads the latest replacement on the next realm sync (or
+`realm3d.flush()`). Positions must contain at least one complete vertex; optional attributes must
+contain one finite value per component of every vertex. The topology must be an integer from 0
+through 4, and indices must reference existing vertices. An explicit empty index array is valid and
+produces no draw; omitted indices are generated sequentially. Incomplete primitive groups follow
+the GPU topology's usual behavior. Invalid updates and unknown or reserved IDs throw without
+replacing the registered geometry. Replacement clears its morph targets and queued weights for
+models using it; set new targets and weights as needed.
+For instanced models, call `flush()` after setting replacement morph targets and before calling
+`setInstancedModelMorphWeights()`, which sends weights immediately.
+
+Destroying a geometry removes it at the next sync. Models that still reference that ID remain alive
+but are not drawn until the geometry is registered again; querying their geometry bounds fails while
+it is missing. Destroy or update dependent models as appropriate. TriMesh colliders that reference
+the geometry are updated in the same core operation. For these colliders, geometry must use triangle
+list topology and complete triangles; an incompatible replacement fails at sync and leaves the last
+accepted geometry and physics shapes in place. The caller can correct the staged data and sync again.
+An empty index list or a destroyed geometry removes the physical shapes and makes the colliders miss
+queries; registering valid geometry under the same logical ID restores them. Other geometry and
+colliders remain independent, so a model may use separate visual and collision meshes. With the host
+API, call `flush()` after editing and before a physics step or query when immediate visibility matters.
+
+See the [editable mesh host handoff](../../docs/editable-mesh-host-handoff.md) for the full resource,
+physics, precision and transport contract, including an executable multi-region fixture.
+
 ### 3. 2D Realm Quick Start
 
 ```typescript

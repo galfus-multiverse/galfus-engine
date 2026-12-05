@@ -290,6 +290,12 @@ export class Realm3DSyncSystem {
     }
     for (const modelId of this._syncedModels) {
       if (!currentModels.has(modelId)) {
+        for (const [colliderId, collider] of this._syncedColliders) {
+          if (collider.modelId === modelId) {
+            engine.realm3dDestroyCollider(this.realmId, colliderId);
+            this._syncedColliders.delete(colliderId);
+          }
+        }
         engine.realm3dDestroyModel(this.realmId, modelId);
         this._syncedModels.delete(modelId);
       }

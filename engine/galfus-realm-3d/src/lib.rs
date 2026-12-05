@@ -17,6 +17,8 @@ pub mod context_ik;
 pub mod context_physics;
 mod context_shapecast;
 pub mod context_skinning;
+mod geometry_colliders;
+mod geometry_validation;
 pub mod gizmo;
 pub mod light_cull;
 pub mod occlusion_hiz;
@@ -38,6 +40,10 @@ pub mod surface_effect;
 pub mod types;
 pub mod uv_bake;
 
+#[cfg(test)]
+mod dynamic_geometry_tests;
+#[cfg(test)]
+mod geometry_collision_tests;
 #[cfg(test)]
 mod transparency_tests;
 
@@ -447,6 +453,26 @@ mod tests {
             target_view: &target_view,
             target_format: wgpu::TextureFormat::Rgba8Unorm,
         };
+        assert!(realm.render(&inv2).is_ok());
+
+        // Replacing the shared geometry invalidates both render paths and uploads the new mesh.
+        realm
+            .set_instanced_model_morph_weights(2, vec![1.0])
+            .unwrap();
+        realm.create_geometry(1, Geometry3D::cube(3.0)).unwrap();
+        assert!(realm.geometries[&1].1.is_none());
+        assert!(realm.models[&1].0.morph_weights.is_empty());
+        assert!(realm.instanced_models[&2].0.morph_weights.is_empty());
+        assert!(realm.prepare(&prep2).is_ok());
+        assert_eq!(realm.geometries[&1].1.as_ref().unwrap().index_count, 36);
+        assert!(realm.render(&inv2).is_ok());
+
+        // An empty index buffer is valid and renders nothing without allocating a GPU mesh.
+        let mut invisible = Geometry3D::cube(1.0);
+        invisible.indices.clear();
+        realm.create_geometry(1, invisible).unwrap();
+        assert!(realm.prepare(&prep2).is_ok());
+        assert!(realm.geometries[&1].1.is_none());
         assert!(realm.render(&inv2).is_ok());
 
         // Portal resources are tied to their active portal surface and are released when the

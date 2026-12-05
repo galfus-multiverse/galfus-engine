@@ -314,7 +314,7 @@ pub fn sync_realm_resources<'a>(
 ) {
     // 1. Sync Geometries
     for (geom, gpu_buffers) in geometries.values_mut() {
-        if gpu_buffers.is_none() && !geom.vertices.is_empty() {
+        if gpu_buffers.is_none() && !geom.vertices.is_empty() && !geom.indices.is_empty() {
             let v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Vertex Buffer"),
                 contents: bytemuck::cast_slice(&geom.vertices),

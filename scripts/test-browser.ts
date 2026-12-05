@@ -1,6 +1,7 @@
 import { chromium } from '@playwright/test';
 import { API_FUNCTIONS } from './codegen/spec';
 import { BROWSER_SPRITE_UV_SMOKE } from './test-browser-sprite-uv';
+import { BROWSER_DYNAMIC_GEOMETRY_SMOKE } from './test-browser-dynamic-geometry';
 import { existsSync } from 'fs';
 import { mkdir, rm } from 'fs/promises';
 import { homedir } from 'os';
@@ -95,6 +96,7 @@ async function main(): Promise<void> {
     resolve(testDir, 'host-integration.ts'),
     `export { createRuntime } from '../../host/engine/src/runtime';
 export { SpriteSheet } from '../../host/engine/src/realm2d/sprite-sheet';
+export { runMeshRegionHandoff } from '../../host/engine/test/fixtures/mesh-region-handoff';
 export { createUi, TextEditor, UiInputText } from '../../host/ui/src/index';
 `
   );
@@ -123,7 +125,7 @@ export { createUi, TextEditor, UiInputText } from '../../host/ui/src/index';
       import init, * as wasm from './pkg/galfus_browser.js';
       import { initializeGalfusBrowser } from './galfus-sdk.js';
       import { TextEncoding } from './text-encoding.js';
-      import { createRuntime, SpriteSheet, createUi, TextEditor, UiInputText } from './host-integration.js';
+      import { createRuntime, SpriteSheet, createUi, TextEditor, UiInputText, runMeshRegionHandoff } from './host-integration.js';
 
       let galfus;
       let windowId;
@@ -149,7 +151,8 @@ export { createUi, TextEditor, UiInputText } from '../../host/ui/src/index';
         const missingExports = expectedExports.filter((name) => typeof wasm[name] !== 'function');
         if (missingExports.length) throw new Error('Missing WASM exports: ' + missingExports.join(', '));
         galfus.platformInit();
-        galfus.realm2dCreate(77);
+        runMeshRegionHandoff(galfus);
+${BROWSER_DYNAMIC_GEOMETRY_SMOKE}        galfus.realm2dCreate(77);
 ${BROWSER_SPRITE_UV_SMOKE}        const font = new Uint8Array(await (await fetch('./font-variable.ttf')).arrayBuffer());
         const fontPackage = new Uint8Array(8 + font.length);
         const fontHeader = new DataView(fontPackage.buffer);

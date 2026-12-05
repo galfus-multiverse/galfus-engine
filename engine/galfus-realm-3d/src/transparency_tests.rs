@@ -18,6 +18,7 @@ fn render_layers(
     queue: &wgpu::Queue,
     order: [usize; 3],
     front_alpha: f32,
+    replace: bool,
 ) -> [u8; 4] {
     let mut realm = Realm3DContext::new(1);
     let mut camera = Camera3D::perspective(60.0, 0.1, 100.0, 0);
@@ -77,6 +78,22 @@ fn render_layers(
             textures: &|_| None,
         })
         .unwrap();
+    if replace {
+        let mut replacement = Geometry3D::quad(2.0, 2.0);
+        for vertex in &mut replacement.vertices {
+            vertex.color = [0.0, 1.0, 0.0, 1.0];
+        }
+        realm.create_geometry(1, replacement).unwrap();
+        realm
+            .prepare(&RealmPrepareContext {
+                frame_id: 2,
+                delta_time: 0.016,
+                device,
+                queue,
+                textures: &|_| None,
+            })
+            .unwrap();
+    }
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -160,12 +177,34 @@ fn opaque_fragments_occlude_blended_triangles_independent_of_index_order() {
     else {
         return;
     };
-    let a = render_layers(&device, &queue, [0, 1, 2], 1.0);
-    let b = render_layers(&device, &queue, [2, 1, 0], 1.0);
+    let a = render_layers(&device, &queue, [0, 1, 2], 1.0, false);
+    let b = render_layers(&device, &queue, [2, 1, 0], 1.0, false);
     assert_eq!(a, b, "triangle order changed the resulting pixel");
     assert!(
         a[0] > 40 && a[2] > 40 && a[1] < 10,
         "expected blue blended over red, got {a:?}"
+    );
+}
+
+#[test]
+fn replaced_geometry_changes_the_rendered_pixel() {
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+    else {
+        return;
+    };
+    let Ok((device, queue)) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+    else {
+        return;
+    };
+    let original = render_layers(&device, &queue, [0, 1, 2], 1.0, false);
+    let replaced = render_layers(&device, &queue, [0, 1, 2], 1.0, true);
+    assert!(original[1] < 10, "original was {original:?}");
+    assert!(
+        replaced[1] > 40 && replaced[0] < 10 && replaced[2] < 10,
+        "replacement was {replaced:?}"
     );
 }
 
@@ -183,8 +222,8 @@ fn partially_transparent_triangles_are_independent_of_index_order() {
     else {
         return;
     };
-    let a = render_layers(&device, &queue, [0, 1, 2], 247.0 / 255.0);
-    let b = render_layers(&device, &queue, [2, 1, 0], 247.0 / 255.0);
+    let a = render_layers(&device, &queue, [0, 1, 2], 247.0 / 255.0, false);
+    let b = render_layers(&device, &queue, [2, 1, 0], 247.0 / 255.0, false);
     assert_eq!(
         a, b,
         "partially transparent triangles must be composited by depth"
