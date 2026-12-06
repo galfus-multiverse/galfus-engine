@@ -38,6 +38,7 @@
   "dependencies": {
     "@clack/prompts": "^1.8.1",
     "@galfus/engine": "workspace:*",
+    "@galfus/planet": "workspace:*",
     "@galfus/transport-bun": "workspace:*",
     "@galfus/transport-types": "workspace:*",
     "@galfus/ui": "workspace:*",

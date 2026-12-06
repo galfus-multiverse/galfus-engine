@@ -29,6 +29,7 @@
       "dependencies": {
         "@clack/prompts": "^1.8.1",
         "@galfus/engine": "workspace:*",
+        "@galfus/planet": "workspace:*",
         "@galfus/transport-bun": "workspace:*",
         "@galfus/transport-types": "workspace:*",
         "@galfus/ui": "workspace:*",
@@ -63,6 +64,13 @@
     "host/model-loader-types": {
       "name": "@galfus/model-loader-types",
       "version": "0.0.0",
+    },
+    "host/planet": {
+      "name": "@galfus/planet",
+      "version": "0.0.0",
+      "dependencies": {
+        "@galfus/engine": "workspace:*",
+      },
     },
     "host/transport-browser": {
       "name": "@galfus/transport-browser",
@@ -111,6 +119,8 @@
     "@galfus/gltf-loader": ["@galfus/gltf-loader@workspace:host/gltf-loader"],
 
     "@galfus/model-loader-types": ["@galfus/model-loader-types@workspace:host/model-loader-types"],
+
+    "@galfus/planet": ["@galfus/planet@workspace:host/planet"],
 
     "@galfus/transport-browser": ["@galfus/transport-browser@workspace:host/transport-browser"],
 

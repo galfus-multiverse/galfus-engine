@@ -8,12 +8,12 @@ import {
 } from '../src/catalog';
 
 describe('@galfus/demos catalog & headless smoke suite', () => {
-  it('registers all 47 demos across 6 categories with unique IDs', () => {
-    expect(DEMO_CATALOG.length).toBe(47);
-    expect(DEMO_CATEGORIES.length).toBe(6);
+  it('registers all 48 demos across 7 categories with unique IDs', () => {
+    expect(DEMO_CATALOG.length).toBe(48);
+    expect(DEMO_CATEGORIES.length).toBe(7);
 
     const ids = new Set(DEMO_CATALOG.map((d) => d.id));
-    expect(ids.size).toBe(47);
+    expect(ids.size).toBe(48);
 
     for (const cat of DEMO_CATEGORIES) {
       const entries = filterDemosByCategory(cat);
@@ -25,6 +25,7 @@ describe('@galfus/demos catalog & headless smoke suite', () => {
     expect(findDemo('ui1')?.id).toBe('ui1');
     expect(findDemo('3d5')?.id).toBe('3d5');
     expect(findDemo('editable-mesh')?.id).toBe('3d16');
+    expect(findDemo('voxel-asteroid')?.id).toBe('plnt1');
     expect(findDemo('textured-particles-3d')?.id).toBe('3d5');
     expect(findDemo('phys3d2')?.id).toBe('phys3d2');
     expect(findDemo('hinge-3d')?.id).toBe('phys3d3');

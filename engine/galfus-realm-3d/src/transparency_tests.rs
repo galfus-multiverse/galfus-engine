@@ -19,6 +19,7 @@ fn render_layers(
     order: [usize; 3],
     front_alpha: f32,
     replace: bool,
+    host_geometry: Option<Geometry3D>,
 ) -> [u8; 4] {
     let mut realm = Realm3DContext::new(1);
     let mut camera = Camera3D::perspective(60.0, 0.1, 100.0, 0);
@@ -53,7 +54,10 @@ fn render_layers(
         vertices.extend(quad.vertices);
     }
     realm
-        .create_geometry(1, Geometry3D::new(vertices, indices, None))
+        .create_geometry(
+            1,
+            host_geometry.unwrap_or_else(|| Geometry3D::new(vertices, indices, None)),
+        )
         .unwrap();
     realm
         .create_material(
@@ -177,8 +181,8 @@ fn opaque_fragments_occlude_blended_triangles_independent_of_index_order() {
     else {
         return;
     };
-    let a = render_layers(&device, &queue, [0, 1, 2], 1.0, false);
-    let b = render_layers(&device, &queue, [2, 1, 0], 1.0, false);
+    let a = render_layers(&device, &queue, [0, 1, 2], 1.0, false, None);
+    let b = render_layers(&device, &queue, [2, 1, 0], 1.0, false, None);
     assert_eq!(a, b, "triangle order changed the resulting pixel");
     assert!(
         a[0] > 40 && a[2] > 40 && a[1] < 10,
@@ -199,12 +203,33 @@ fn replaced_geometry_changes_the_rendered_pixel() {
     else {
         return;
     };
-    let original = render_layers(&device, &queue, [0, 1, 2], 1.0, false);
-    let replaced = render_layers(&device, &queue, [0, 1, 2], 1.0, true);
+    let original = render_layers(&device, &queue, [0, 1, 2], 1.0, false, None);
+    let replaced = render_layers(&device, &queue, [0, 1, 2], 1.0, true, None);
     assert!(original[1] < 10, "original was {original:?}");
     assert!(
         replaced[1] > 40 && replaced[0] < 10 && replaced[2] < 10,
         "replacement was {replaced:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires an external host geometry fixture and a GPU adapter"]
+fn host_geometry_fixture_renders_a_pixel() {
+    let path = std::env::var("GALFUS_HOST_GEOMETRY_FIXTURE").expect("fixture path is required");
+    let geometry: Geometry3D =
+        serde_json::from_slice(&std::fs::read(path).expect("fixture is readable"))
+            .expect("fixture is valid geometry");
+    let instance = wgpu::Instance::default();
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("GPU adapter is required");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("GPU device is required");
+    let pixel = render_layers(&device, &queue, [0, 1, 2], 1.0, false, Some(geometry));
+    assert!(
+        pixel[0] > 40 && pixel[1] < 10 && pixel[2] < 10,
+        "host geometry pixel was {pixel:?}"
     );
 }
 
@@ -222,8 +247,8 @@ fn partially_transparent_triangles_are_independent_of_index_order() {
     else {
         return;
     };
-    let a = render_layers(&device, &queue, [0, 1, 2], 247.0 / 255.0, false);
-    let b = render_layers(&device, &queue, [2, 1, 0], 247.0 / 255.0, false);
+    let a = render_layers(&device, &queue, [0, 1, 2], 247.0 / 255.0, false, None);
+    let b = render_layers(&device, &queue, [2, 1, 0], 247.0 / 255.0, false, None);
     assert_eq!(
         a, b,
         "partially transparent triangles must be composited by depth"

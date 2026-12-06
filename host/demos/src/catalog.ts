@@ -8,6 +8,7 @@ import { runDemoMv1 } from './multiverse/mv1-split';
 import { runDemoMv2 } from './multiverse/mv2-rtt-reuse';
 import { runDemoMv3 } from './multiverse/mv3-cycle';
 import { runDemoMv4 } from './multiverse/mv4-anti-aliasing';
+import { runDemoPlnt1 } from './planet/plnt1-asteroid';
 import { runDemoAnchor1 } from './physics/anchor1-kinematic';
 import { runDemoPhys2d1 } from './physics/phys2d1-arena';
 import { runDemoPhys2d2 } from './physics/phys2d2-chains';
@@ -53,6 +54,7 @@ export type DemoCategory =
   | 'UI'
   | 'Physics & Anchors'
   | 'Multiverse'
+  | 'Planet (plnt)'
   | 'Realm 3D'
   | 'Realm 2D & Animation';
 
@@ -61,6 +63,7 @@ export const DEMO_CATEGORIES: readonly DemoCategory[] = [
   'UI',
   'Physics & Anchors',
   'Multiverse',
+  'Planet (plnt)',
   'Realm 3D',
   'Realm 2D & Animation'
 ] as const;
@@ -76,6 +79,15 @@ export interface DemoDescriptor {
 }
 
 export const DEMO_CATALOG: readonly DemoDescriptor[] = [
+  {
+    id: 'plnt1',
+    aliases: ['planet-asteroid', 'voxel-asteroid'],
+    title: 'Voxel Asteroid and Radial Water',
+    category: 'Planet (plnt)',
+    tags: ['planet', 'voxel', 'asteroid', 'water', 'radial-gravity', 'terrain'],
+    description: 'A small editable asteroid with porous materials and radial liquid flow.',
+    run: runDemoPlnt1
+  },
   // 1. Host & Interaction (4 demos)
   {
     id: 'tutorial',
