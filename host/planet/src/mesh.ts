@@ -1,6 +1,9 @@
 import type { VoxelCoord } from './types';
 import { VoxelWorld } from './world';
 
+/** Default intensity for the shared one-cell gap filter. */
+export const DEFAULT_MESH_CONNECTIVITY = 0.85;
+
 export interface PlanetMesh {
   readonly positions: Float32Array;
   readonly normals: Float32Array;
@@ -14,13 +17,17 @@ export type MaterialColor = (materialId: number) => readonly [number, number, nu
 export interface PlanetMeshOptions {
   /** Optional density filter strength from 0 to 1; does not mutate voxel state. */
   readonly smoothing?: number;
+  /** Strength of the shared one-cell gap-bridging filter, from 0 to 1. */
+  readonly connectivity?: number;
 }
 export interface ScalarSample {
   readonly value: number;
   readonly materialId: number;
+  /** A blocked sample cannot be filled or used to bridge a gap. */
+  readonly blocked?: boolean;
 }
 type Vec = [number, number, number];
-type Point = { position: Vec; normal: Vec; materialId: number };
+type Point = { position: Vec; normal: Vec; materialId: number; clearance?: number };
 const corners: Vec[] = [
   [0, 0, 0],
   [1, 0, 0],
@@ -93,7 +100,8 @@ export function buildPlanetMesh(
       return { value: cell.occupancy * (1 - smoothing) + (weighted / 10) * smoothing, materialId };
     },
     127.5,
-    color
+    color,
+    options.connectivity ?? DEFAULT_MESH_CONNECTIVITY
   );
 }
 
@@ -103,8 +111,17 @@ export function buildScalarMesh(
   coord: VoxelCoord,
   field: (position: VoxelCoord) => ScalarSample,
   iso: number,
-  color: MaterialColor = () => [1, 1, 1, 1]
+  color: MaterialColor = () => [1, 1, 1, 1],
+  connectivity = DEFAULT_MESH_CONNECTIVITY,
+  refine?: (
+    position: VoxelCoord,
+    sample: ScalarSample,
+    fieldAt: (position: VoxelCoord) => number
+  ) => ScalarSample,
+  surfaceClearance?: (position: VoxelCoord) => number
 ): PlanetMesh {
+  if (!Number.isFinite(connectivity) || connectivity < 0 || connectivity > 1)
+    throw new RangeError('Mesh connectivity must be between 0 and 1');
   const revision = world.revision;
   const subdivisions = 2;
   const chunkSize = world.chunkSize;
@@ -114,8 +131,8 @@ export function buildScalarMesh(
     coord.some(
       (n) =>
         !Number.isSafeInteger(n) ||
-        !Number.isSafeInteger(n * chunkSize - 1) ||
-        !Number.isSafeInteger(n * chunkSize + chunkSize + 1)
+        !Number.isSafeInteger(n * chunkSize - 3) ||
+        !Number.isSafeInteger(n * chunkSize + chunkSize + 3)
     )
   )
     throw new RangeError('Invalid chunk coordinate or halo');
@@ -123,20 +140,76 @@ export function buildScalarMesh(
   if (side ** 3 > 4_194_304) throw new RangeError('Mesh sample limit exceeded; reduce chunk size');
   const samples: ScalarSample[] = new Array(side ** 3);
   const lookup = (x: number, y: number, z: number) => x + 1 + side * (y + 1 + side * (z + 1));
-  const baseSamples = new Map<string, ScalarSample>();
-  const sampleField = (x: number, y: number, z: number): ScalarSample => {
-    const position: VoxelCoord = [
-      coord[0] * chunkSize + x,
-      coord[1] * chunkSize + y,
-      coord[2] * chunkSize + z
-    ];
-    const key = position.join(',');
-    let result = baseSamples.get(key);
+  const margin = connectivity ? 2 : 1;
+  const baseSide = chunkSize + 2 * margin + 1;
+  const baseSamples: (ScalarSample | undefined)[] = new Array(baseSide ** 3);
+  const connectedSamples: (ScalarSample | undefined)[] | undefined = connectivity
+    ? new Array(baseSide ** 3)
+    : undefined;
+  const rawSample = (x: number, y: number, z: number): ScalarSample => {
+    const index = x + margin + baseSide * (y + margin + baseSide * (z + margin));
+    let result = baseSamples[index];
     if (!result) {
-      result = field(position);
-      baseSamples.set(key, result);
+      result = field([
+        coord[0] * chunkSize + x,
+        coord[1] * chunkSize + y,
+        coord[2] * chunkSize + z
+      ]);
+      baseSamples[index] = result;
     }
     return result;
+  };
+  // Fill only one-cell axial gaps bounded by occupied samples. Keep material
+  // selection deterministic and never use blocked samples as bridges.
+  const sampleField = (x: number, y: number, z: number): ScalarSample => {
+    const center = rawSample(x, y, z);
+    if (!connectedSamples || center.blocked || center.value >= iso) return center;
+    const index = x + margin + baseSide * (y + margin + baseSide * (z + margin));
+    const cached = connectedSamples[index];
+    if (cached) return cached;
+    let best = center.value,
+      materialId = center.materialId;
+    for (const [dx, dy, dz] of [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1]
+    ] as const) {
+      const a = rawSample(x - dx, y - dy, z - dz);
+      const b = rawSample(x + dx, y + dy, z + dz);
+      if (a.blocked || b.blocked) continue;
+      const value = Math.min(a.value, b.value);
+      if (value > best) {
+        best = value;
+        materialId = (a.value <= b.value ? a : b).materialId;
+      }
+    }
+    const result =
+      best > center.value
+        ? { value: center.value + (best - center.value) * connectivity, materialId }
+        : center;
+    connectedSamples[index] = result;
+    return result;
+  };
+  const interpolateField = ([x, y, z]: VoxelCoord): number => {
+    const px = x - coord[0] * chunkSize,
+      py = y - coord[1] * chunkSize,
+      pz = z - coord[2] * chunkSize;
+    const bx = Math.floor(px),
+      by = Math.floor(py),
+      bz = Math.floor(pz);
+    const fx = px - bx,
+      fy = py - by,
+      fz = pz - bz;
+    let value = 0;
+    for (let dz = 0; dz <= (fz ? 1 : 0); dz++)
+      for (let dy = 0; dy <= (fy ? 1 : 0); dy++)
+        for (let dx = 0; dx <= (fx ? 1 : 0); dx++)
+          value +=
+            sampleField(bx + dx, by + dy, bz + dz).value *
+            (dx ? fx : 1 - fx) *
+            (dy ? fy : 1 - fy) *
+            (dz ? fz : 1 - fz);
+    return value;
   };
   for (let z = -1; z <= size + 1; z++)
     for (let y = -1; y <= size + 1; y++)
@@ -166,7 +239,14 @@ export function buildScalarMesh(
                 materialId = point.materialId;
               }
             }
-        samples[lookup(x, y, z)] = { value, materialId };
+        const point = { value, materialId };
+        samples[lookup(x, y, z)] = refine
+          ? refine(
+              [coord[0] * chunkSize + px, coord[1] * chunkSize + py, coord[2] * chunkSize + pz],
+              point,
+              interpolateField
+            )
+          : point;
       }
   const sample = (p: Vec) => samples[lookup(...p)]!;
   const gradient = ([x, y, z]: Vec): Vec => [
@@ -178,15 +258,10 @@ export function buildScalarMesh(
     normals: number[] = [],
     colors: number[] = [],
     indices: number[] = [];
-  const emit = (a: Point, b: Point, c: Point) => {
+  const emitFace = (a: Point, b: Point, c: Point, outward: Vec) => {
     const face = cross(subtract(b.position, a.position), subtract(c.position, a.position));
     if (dot(face, face) < 1e-20) return;
-    const direction: Vec = [
-      a.normal[0] + b.normal[0] + c.normal[0],
-      a.normal[1] + b.normal[1] + c.normal[1],
-      a.normal[2] + b.normal[2] + c.normal[2]
-    ];
-    if (dot(face, direction) < 0) [b, c] = [c, b];
+    if (dot(face, outward) < 0) [b, c] = [c, b];
     for (const point of [a, b, c]) {
       indices.push(positions.length / 3);
       positions.push(...point.position);
@@ -197,14 +272,80 @@ export function buildScalarMesh(
       colors.push(...rgba);
     }
   };
+  const emit = (a: Point, b: Point, c: Point, outward: Vec) => {
+    if (!surfaceClearance) {
+      emitFace(a, b, c, outward);
+      return;
+    }
+    const points = [a, b, c],
+      values = points.map((point) => point.clearance!);
+    // A liquid face that coincides with the solid only contributes depth
+    // fighting. Keep triangles that extend out of the solid.
+    if (values.every((value) => Math.abs(value) <= 1e-10)) return;
+    if (values.every((value) => value >= 0)) {
+      emitFace(a, b, c, outward);
+      return;
+    }
+    if (values.every((value) => value < 0)) return;
+    const clipped: Point[] = [];
+    for (let i = 0; i < 3; i++) {
+      const from = points[i]!,
+        to = points[(i + 1) % 3]!;
+      const va = values[i]!,
+        vb = values[(i + 1) % 3]!;
+      if (va >= 0 !== vb >= 0) {
+        const t = va / (va - vb);
+        clipped.push({
+          position: [0, 1, 2].map(
+            (axis) => from.position[axis]! + t * (to.position[axis]! - from.position[axis]!)
+          ) as Vec,
+          normal: normalize(
+            [0, 1, 2].map(
+              (axis) => from.normal[axis]! + t * (to.normal[axis]! - from.normal[axis]!)
+            ) as Vec,
+            from.normal
+          ),
+          materialId: (va >= 0 ? from : to).materialId
+        });
+      }
+      if (vb >= 0) clipped.push(to);
+    }
+    if (clipped.length >= 3) emitFace(clipped[0]!, clipped[1]!, clipped[2]!, outward);
+    if (clipped.length === 4) emitFace(clipped[0]!, clipped[2]!, clipped[3]!, outward);
+  };
+  const offsets = [
+    0,
+    1,
+    side + 1,
+    side,
+    side * side,
+    side * side + 1,
+    side * side + side + 1,
+    side * side + side
+  ];
   for (let z = 0; z < size; z++)
     for (let y = 0; y < size; y++)
       for (let x = 0; x < size; x++) {
+        const start = lookup(x, y, z),
+          inside = samples[start]!.value >= iso;
+        let crossing = false;
+        for (let i = 1; i < offsets.length; i++)
+          if (samples[start + offsets[i]!]!.value >= iso !== inside) {
+            crossing = true;
+            break;
+          }
+        if (!crossing) continue;
         const ps = corners.map(([dx, dy, dz]): Vec => [x + dx, y + dy, z + dz]);
-        const values = ps.map((p) => sample(p).value);
-        if (values.every((v) => v < iso) || values.every((v) => v >= iso)) continue;
+        const values = offsets.map((offset) => samples[start + offset]!.value);
+        // Interpolate clearance on the same tetrahedra used by the solid mesh.
+        const clearances = surfaceClearance
+          ? ps.map((p) =>
+              surfaceClearance(p.map((v) => (v / subdivisions + 0.5) * world.cellSize) as Vec)
+            )
+          : undefined;
         for (const tet of tetrahedra) {
           const polygon: Point[] = [];
+          let outward: Vec | undefined;
           for (const [ea, eb] of edges) {
             const a = tet[ea!]!,
               b = tet[eb!]!,
@@ -217,6 +358,9 @@ export function buildScalarMesh(
             const ga = gradient(pa),
               gb = gradient(pb);
             const fallback = normalize(va > vb ? subtract(pb, pa) : subtract(pa, pb), [0, 1, 0]);
+            // Shading normals can point sideways at sharp transitions. The
+            // crossing direction provides the winding for the whole polygon.
+            outward ??= fallback;
             const normal = normalize(
               [
                 ga[0] + t * (gb[0] - ga[0]),
@@ -232,6 +376,7 @@ export function buildScalarMesh(
                 ((pa[2] + t * (pb[2] - pa[2])) / subdivisions + 0.5) * world.cellSize
               ],
               normal,
+              clearance: clearances && clearances[a]! + t * (clearances[b]! - clearances[a]!),
               materialId: sample(va >= iso ? pa : pb).materialId
             });
           }
@@ -257,8 +402,8 @@ export function buildScalarMesh(
                 )
             );
           }
-          emit(polygon[0]!, polygon[1]!, polygon[2]!);
-          if (polygon.length === 4) emit(polygon[0]!, polygon[2]!, polygon[3]!);
+          emit(polygon[0]!, polygon[1]!, polygon[2]!, outward!);
+          if (polygon.length === 4) emit(polygon[0]!, polygon[2]!, polygon[3]!, outward!);
         }
       }
   return {

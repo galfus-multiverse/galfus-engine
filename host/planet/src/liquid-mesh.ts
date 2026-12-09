@@ -1,5 +1,14 @@
-import { buildScalarMesh, type PlanetMesh } from './mesh';
-import type { LiquidCell } from './liquid-types';
+import {
+  buildScalarMesh,
+  DEFAULT_MESH_CONNECTIVITY,
+  type PlanetMesh,
+  type PlanetMeshOptions,
+  type ScalarSample
+} from './mesh';
+import type { LiquidCell, LiquidGravity } from './liquid-types';
+import { createLiquidSupport } from './liquid-support';
+import { createFilmColumns } from './liquid-film-columns';
+import { simplifyLiquidMesh } from './liquid-simplify';
 import type { VoxelWorld } from './world';
 import type { VoxelCoord } from './types';
 import { finite } from './validation';
@@ -16,33 +25,164 @@ export interface LiquidMeshOptions {
   readonly flowMode?: LiquidFlowMode;
   /** Blend neighboring free-liquid amounts for display, from 0 to 1. */
   readonly smoothing?: number;
-  /** Give each triangle its own face normal. */
+  /** Strength of the shared one-cell gap-bridging filter, from 0 to 1. */
+  readonly connectivity?: number;
+  /** Give each triangle its own face normal. Defaults to true. */
   readonly flatShading?: boolean;
+  /** Shape liquid resting on terrain as a shallow layer. Defaults to true when gravity is available. */
+  readonly surfaceSupport?: boolean;
+  /** Edge simplification tolerance in cells. Defaults to 0.065. Zero disables it. */
+  readonly simplifyTolerance?: number;
+  /** Terrain meshing filters used when reconstructing contact with the solid. */
+  readonly solidMeshOptions?: PlanetMeshOptions;
 }
 /** A renderable liquid volume with a world-space per-cell flow. */
 export interface LiquidSurfaceSource {
   readonly world: VoxelWorld;
   readonly maxFlow: number;
+  readonly gravity?: LiquidGravity;
   getCell(position: VoxelCoord): LiquidCell;
+  /** Optional conservative check used to skip meshing dry regions. */
+  hasFreeLiquidInBox?(min: VoxelCoord, max: VoxelCoord, minimumAmount: number): boolean;
+  /** Optional conservative revision for free liquid and flow in a chunk. */
+  freeSurfaceRevision?(coord: VoxelCoord): number;
 }
 
-/** Build a liquid isosurface with flow projected onto each surface normal. */
+export function resolveLiquidMeshOptions(options: LiquidMeshOptions) {
+  const {
+    surfaceThreshold = 0.05,
+    flowMode = 'cell',
+    flatShading = true,
+    smoothing = 0,
+    simplifyTolerance = 0.065,
+    connectivity = DEFAULT_MESH_CONNECTIVITY,
+    surfaceSupport = true,
+    solidMeshOptions: {
+      smoothing: solidSmoothing = 0,
+      connectivity: solidConnectivity = DEFAULT_MESH_CONNECTIVITY
+    } = {}
+  } = options;
+  finite(surfaceThreshold, 'surfaceThreshold', Number.MIN_VALUE, 1);
+  if (surfaceThreshold === 1) throw new RangeError('surfaceThreshold must be less than 1');
+  if (flowMode !== 'cell' && flowMode !== 'chunk') throw new Error('Invalid liquid flow mode');
+  if (typeof flatShading !== 'boolean') throw new TypeError('Invalid flatShading');
+  if (typeof surfaceSupport !== 'boolean') throw new TypeError('Invalid surfaceSupport');
+  finite(smoothing, 'smoothing', 0, 1);
+  finite(connectivity, 'connectivity', 0, 1);
+  finite(simplifyTolerance, 'simplifyTolerance', 0);
+  finite(solidSmoothing, 'solidMeshOptions.smoothing', 0, 1);
+  finite(solidConnectivity, 'solidMeshOptions.connectivity', 0, 1);
+  return {
+    surfaceThreshold,
+    flowMode,
+    flatShading,
+    smoothing,
+    simplifyTolerance,
+    connectivity,
+    surfaceSupport,
+    solidMeshOptions: { smoothing: solidSmoothing, connectivity: solidConnectivity }
+  };
+}
+
+export function hasLiquidGravity(gravity: LiquidGravity | undefined): gravity is LiquidGravity {
+  return (
+    !!gravity &&
+    (gravity.type === 'constant' ? gravity.vector.some((n) => n !== 0) : gravity.strength > 0)
+  );
+}
+
+/** Extract one liquid boundary and project flow onto its final normals. */
 export function buildLiquidMesh(
   liquid: LiquidSurfaceSource,
   coord: VoxelCoord,
   options: LiquidMeshOptions = {}
 ): LiquidMesh {
-  const threshold = options.surfaceThreshold ?? 0.05;
-  finite(threshold, 'surfaceThreshold', Number.MIN_VALUE, 1);
-  if (threshold === 1) throw new RangeError('surfaceThreshold must be less than 1');
-  const mode = options.flowMode ?? 'cell';
-  if (mode !== 'cell' && mode !== 'chunk') throw new Error('Invalid liquid flow mode');
-  if (options.flatShading !== undefined && typeof options.flatShading !== 'boolean')
-    throw new TypeError('Invalid flatShading');
-  const smoothing = options.smoothing ?? 0;
-  finite(smoothing, 'smoothing', 0, 1);
+  const {
+    surfaceThreshold: threshold,
+    flowMode: mode,
+    flatShading,
+    smoothing,
+    simplifyTolerance,
+    connectivity,
+    surfaceSupport,
+    solidMeshOptions: solidOptions
+  } = resolveLiquidMeshOptions(options);
   const world = liquid.world,
     size = world.chunkSize;
+  const gravity = liquid.gravity;
+  const useSupport = surfaceSupport && hasLiquidGravity(gravity);
+  // Cache the fixed input snapshot once: density filtering and each surface vertex
+  // otherwise perform repeated coordinate validation and chunk lookups.
+  const margin =
+    (connectivity ? 3 : 2) +
+    (useSupport ? 3 + Number(!!solidOptions.smoothing) + Number(!!solidOptions.connectivity) : 0);
+  const side = size + 2 * margin + 1;
+  const origin = coord.map((n) => n * size - margin);
+  const inHalo = (x: number, y: number, z: number) =>
+    x >= origin[0]! &&
+    y >= origin[1]! &&
+    z >= origin[2]! &&
+    x - origin[0]! < side &&
+    y - origin[1]! < side &&
+    z - origin[2]! < side;
+  const distant = new Map<string, LiquidCell>();
+  const distantCell = (position: VoxelCoord): LiquidCell => {
+    const key = position.join(',');
+    let cell = distant.get(key);
+    if (!cell) {
+      cell = liquid.getCell(position);
+      distant.set(key, cell);
+    }
+    return cell;
+  };
+  let values: Float64Array | undefined, loaded: Uint8Array | undefined;
+  const sample = (x: number, y: number, z: number): number => {
+    const lx = x - coord[0] * size + margin,
+      ly = y - coord[1] * size + margin,
+      lz = z - coord[2] * size + margin;
+    if (lx < 0 || ly < 0 || lz < 0 || lx >= side || ly >= side || lz >= side)
+      throw new RangeError('Liquid mesh sample exceeds its halo');
+    const index = lx + side * (ly + side * lz);
+    if (!values || !loaded) {
+      values = new Float64Array(side ** 3 * 4);
+      loaded = new Uint8Array(side ** 3);
+    }
+    if (!loaded[index]) {
+      const cell = liquid.getCell([x, y, z]);
+      const offset = index * 4;
+      values[offset] = cell.amount;
+      values[offset + 1] = cell.flow[0];
+      values[offset + 2] = cell.flow[1];
+      values[offset + 3] = cell.flow[2];
+      loaded[index] = 1;
+    }
+    return index * 4;
+  };
+  const amountAt = (x: number, y: number, z: number) => {
+    if (!inHalo(x, y, z)) return distantCell([x, y, z]).amount;
+    const index = sample(x, y, z);
+    return values![index]!;
+  };
+  const support = useSupport
+    ? createLiquidSupport(world, gravity, threshold, coord, margin, amountAt, solidOptions)
+    : undefined;
+  const blocksCell =
+    support?.blocksCell ??
+    ((x: number, y: number, z: number) => world.sampleCell([x, y, z]).occupancy === 255);
+  const isAttached = support
+    ? createFilmColumns(
+        threshold,
+        (position) => amountAt(...position),
+        support.contactAt,
+        support.contactNormal,
+        support.coversCell
+      )
+    : undefined;
+  const fieldAmount = (position: VoxelCoord): number => {
+    const offset = sample(...position);
+    const amount = values![offset]!;
+    return amount >= threshold && isAttached?.(position) ? 0 : amount;
+  };
   const offsets: readonly VoxelCoord[] = [
     [-1, 0, 0],
     [1, 0, 0],
@@ -51,23 +191,112 @@ export function buildLiquidMesh(
     [0, 0, -1],
     [0, 0, 1]
   ];
-  const mesh = buildScalarMesh(
+  const bulkCache = new Map<number, number>();
+  // Dense liquid spans the vein. Smaller amounts at a contact are shaped
+  // by the support field, which preserves thin wet paths.
+  const bulkIso = Math.max(0.36, threshold);
+  const joinRadius = 0.12 * smoothing;
+  const bulkAmounts = new Map<number, number>();
+  const bulkAmount = (x: number, y: number, z: number) => {
+    const index = sample(x, y, z);
+    const cached = bulkAmounts.get(index);
+    if (cached !== undefined) return cached;
+    let amount = values![index]!;
+    if (blocksCell(x, y, z)) amount = 0;
+    if (support && amount >= threshold) {
+      const contact = support.contactAt([x, y, z]);
+      if (contact) {
+        // An axial contact already defines the height of a single layer.
+        // At an oblique contact, blend back into the bulk field so changes
+        // in the dominant contact axis do not cut steps into the surface.
+        const { axis, up } = contact;
+        if (
+          amountAt(
+            x + (axis === 0 ? up : 0),
+            y + (axis === 1 ? up : 0),
+            z + (axis === 2 ? up : 0)
+          ) < threshold
+        )
+          amount *= Math.min(1, 8 * (1 - Math.abs(support.contactNormal(contact)[axis]!)));
+      }
+    }
+    bulkAmounts.set(index, amount);
+    return amount;
+  };
+  const bulkSample = (x: number, y: number, z: number) => {
+    const index = sample(x, y, z);
+    const existing = bulkCache.get(index);
+    if (existing !== undefined) return existing;
+    const center = bulkAmount(x, y, z);
+    let value = center;
+    if (smoothing && !blocksCell(x, y, z)) {
+      const neighbors = offsets.reduce(
+        (sum, [dx, dy, dz]) => sum + bulkAmount(x + dx, y + dy, z + dz),
+        0
+      );
+      value = (1 - smoothing) * center + (smoothing * (4 * center + neighbors)) / 10;
+    }
+    bulkCache.set(index, value);
+    return value;
+  };
+  const volumeField = support
+    ? (position: VoxelCoord, original: ScalarSample, fieldAt: (position: VoxelCoord) => number) => {
+        const thin = support.refine(position, original, fieldAt);
+        const [x, y, z] = position;
+        const bx = Math.floor(x),
+          by = Math.floor(y),
+          bz = Math.floor(z);
+        const fx = x - bx,
+          fy = y - by,
+          fz = z - bz;
+        let bulk = 0;
+        for (let dz = 0; dz <= (fz ? 1 : 0); dz++)
+          for (let dy = 0; dy <= (fy ? 1 : 0); dy++)
+            for (let dx = 0; dx <= (fx ? 1 : 0); dx++)
+              bulk +=
+                bulkSample(bx + dx, by + dy, bz + dz) *
+                (dx ? fx : 1 - fx) *
+                (dy ? fy : 1 - fy) *
+                (dz ? fz : 1 - fz);
+        // Both values are signed relative to the same iso. Union them on
+        // the sampling grid. Round the join between the two fields over a
+        // small interval where it reaches the surface.
+        const volume = threshold + bulk - bulkIso;
+        const overlap = joinRadius - Math.abs(volume - thin.value);
+        const value =
+          Math.max(volume, thin.value) + (overlap > 0 ? overlap ** 2 / (4 * joinRadius) : 0);
+        return value === thin.value ? thin : { value, materialId: 1 };
+      }
+    : undefined;
+  let mesh = buildScalarMesh(
     world,
     coord,
-    (position) => {
-      const cell = liquid.getCell(position);
-      if (!smoothing) return { value: cell.amount, materialId: cell.amount > 0 ? 1 : 0 };
-      // A fully solid cell is a barrier, even if liquid is present on both sides.
-      if (world.sampleCell(position).occupancy === 255) return { value: 0, materialId: 0 };
-      let total = cell.amount * 4;
-      for (const [x, y, z] of offsets)
-        total += liquid.getCell([position[0] + x, position[1] + y, position[2] + z]).amount;
-      const value = cell.amount * (1 - smoothing) + (total / 10) * smoothing;
+    ([x, y, z]) => {
+      // Solid barriers are meaningful for smoothing or gap bridging.
+      if ((smoothing || connectivity || support) && blocksCell(x, y, z))
+        return { value: 0, materialId: 0, blocked: true };
+      const amount = fieldAmount([x, y, z]);
+      if (!smoothing) return { value: amount, materialId: amount > 0 ? 1 : 0 };
+      let total = amount * 4;
+      for (const [dx, dy, dz] of offsets) total += fieldAmount([x + dx, y + dy, z + dz]);
+      const value = amount * (1 - smoothing) + (total / 10) * smoothing;
       return { value, materialId: value > 0 ? 1 : 0 };
     },
-    threshold
+    threshold,
+    undefined,
+    connectivity,
+    volumeField,
+    support?.surfaceClearance
   );
-  if (options.flatShading) {
+  if (simplifyTolerance && mesh.indices.length)
+    mesh = simplifyLiquidMesh(
+      mesh,
+      world.cellSize,
+      size,
+      simplifyTolerance,
+      support?.surfaceClearance
+    );
+  if (flatShading) {
     for (let i = 0; i < mesh.indices.length; i += 3) {
       const a = mesh.indices[i]! * 3,
         b = mesh.indices[i + 1]! * 3,
@@ -96,13 +325,11 @@ export function buildLiquidMesh(
     for (let z = 0; z < size; z++)
       for (let y = 0; y < size; y++)
         for (let x = 0; x < size; x++) {
-          const cell = liquid.getCell([
-            coord[0] * size + x,
-            coord[1] * size + y,
-            coord[2] * size + z
-          ]);
-          weight += cell.amount;
-          for (let axis = 0; axis < 3; axis++) average[axis]! += cell.flow[axis]! * cell.amount;
+          const offset = sample(coord[0] * size + x, coord[1] * size + y, coord[2] * size + z);
+          const amount = values![offset]!;
+          weight += amount;
+          for (let axis = 0; axis < 3; axis++)
+            average[axis]! += values![offset + 1 + axis]! * amount;
         }
     if (weight) average = [average[0] / weight, average[1] / weight, average[2] / weight];
   }
@@ -119,14 +346,16 @@ export function buildLiquidMesh(
       for (let z = 0; z < 2; z++)
         for (let y = 0; y < 2; y++)
           for (let x = 0; x < 2; x++) {
-            const cell = liquid.getCell([base[0]! + x, base[1]! + y, base[2]! + z]);
-            const w =
+            const position: VoxelCoord = [base[0]! + x, base[1]! + y, base[2]! + z];
+            const factor =
               (x ? frac[0]! : 1 - frac[0]!) *
               (y ? frac[1]! : 1 - frac[1]!) *
-              (z ? frac[2]! : 1 - frac[2]!) *
-              cell.amount;
+              (z ? frac[2]! : 1 - frac[2]!);
+            if (!factor) continue;
+            const offset = sample(...position);
+            const w = factor * values![offset]!;
             weight += w;
-            for (let axis = 0; axis < 3; axis++) sum[axis]! += cell.flow[axis]! * w;
+            for (let axis = 0; axis < 3; axis++) sum[axis]! += values![offset + 1 + axis]! * w;
           }
       flow = weight ? [sum[0] / weight, sum[1] / weight, sum[2] / weight] : [0, 0, 0];
     }

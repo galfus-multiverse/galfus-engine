@@ -73,7 +73,9 @@ native('worker Realm3D adapter', () => {
       realm = new Realm3D(984);
     realm.bindEngine(transport.engine);
     const materialId = realm.createMaterial({ baseColor: [1, 1, 1, 1] }).materialId;
-    const adapter = new PlanetWorkerRealmAdapter(client, realm, materialId, 4, 1);
+    const adapter = new PlanetWorkerRealmAdapter(client, realm, materialId, 4, 1, {
+      solid: { connectivity: 0 }
+    });
     const liquid = new PlanetWorkerRealmAdapter(client, realm, materialId, 4, 1, {
       surface: 'primary'
     });

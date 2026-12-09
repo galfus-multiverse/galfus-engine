@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
   adjacentOccupiedMask,
+  neighborCellIndices,
   occupiedFaceMask,
   positiveRegionNeighbors
 } from '../src/region-neighbors';
@@ -46,6 +47,35 @@ test('positive region neighbors map each cell face to the adjacent world cell or
           expect(index).toBe(expectedIndex);
         }
       }
+  }
+});
+
+test('sparse neighbors and face owners match dense masks in any lease order', () => {
+  const regions: VoxelCoord[] = [
+    [0, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, 0, -1]
+  ];
+  const positive = positiveRegionNeighbors(regions);
+  for (const size of [1, 2, 4, 8]) {
+    const count = size ** 3,
+      wet = new Float64Array(count * regions.length);
+    const occupied: number[] = [];
+    for (let i = 0; i < wet.length; i++)
+      if (i % 11 === 0) {
+        wet[i] = 1;
+        occupied.push(i);
+      }
+    const expected = adjacentOccupiedMask(size, regions, positive, wet);
+    const sparse = neighborCellIndices(size, regions, positive, occupied, false);
+    expect(sparse).toEqual([...expected.keys()].filter((i) => !!expected[i]));
+    const denseFaces = occupiedFaceMask(size, regions, positive, wet);
+    expect(occupiedFaceMask(size, regions, positive, wet, undefined, occupied)).toEqual(denseFaces);
+    const owners = neighborCellIndices(size, regions, positive, occupied);
+    expect(
+      [...denseFaces.keys()].filter((i) => !!denseFaces[i]).every((i) => owners.includes(i))
+    ).toBe(true);
   }
 });
 

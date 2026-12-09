@@ -127,11 +127,12 @@ describe('planet surface meshing', () => {
   });
   test('excavated cavity and overhang generate internal surfaces', () => {
     const w = world(100);
-    w.removeSolid([2, 2, 2], 255);
+    for (const x of [2, 3])
+      for (const y of [2, 3]) for (const z of [2, 3]) w.removeSolid([x, y, z], 255);
     const mesh = buildPlanetMesh(w, [0, 0, 0]);
     expect(mesh.indices.length).toBeGreaterThan(0);
     expect(Math.min(...mesh.positions)).toBeGreaterThan(1);
-    expect(Math.max(...mesh.positions)).toBeLessThan(4);
+    expect(Math.max(...mesh.positions)).toBeLessThan(5);
     for (let i = 0; i < mesh.normals.length; i += 3)
       expect(Math.hypot(mesh.normals[i]!, mesh.normals[i + 1]!, mesh.normals[i + 2]!)).toBeCloseTo(
         1

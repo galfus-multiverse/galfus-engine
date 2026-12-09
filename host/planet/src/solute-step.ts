@@ -1,8 +1,8 @@
 import type { LiquidSimulation } from './liquid';
 import { poreProperties } from './liquid-pore';
 import type { SoluteRule } from './solute';
-import { occupiedComponentMask, SedimentStore } from './sediment-store';
-import { adjacentOccupiedMask, positiveRegionNeighbors } from './region-neighbors';
+import { occupiedComponentIndices, SedimentStore } from './sediment-store';
+import { neighborCellIndices, positiveRegionNeighbors } from './region-neighbors';
 import type { PlanetScheduler, RegionStepLease } from './scheduler';
 import type { VoxelCell, VoxelCoord } from './types';
 
@@ -93,14 +93,25 @@ export function runSoluteStep(
     const count = size ** 3;
     const each = (
       fn: (p: VoxelCoord, coord: VoxelCoord, index: number) => void,
-      mask?: Uint8Array
+      indices?: readonly number[]
     ) => {
+      if (indices) {
+        for (const global of indices) {
+          const r = Math.floor(global / count),
+            index = global % count,
+            coord = lease.regions[r]!;
+          const x = index % size,
+            y = Math.floor(index / size) % size,
+            z = Math.floor(index / (size * size));
+          fn([coord[0] * size + x, coord[1] * size + y, coord[2] * size + z], coord, index);
+        }
+        return;
+      }
       for (let r = 0; r < lease.regions.length; r++) {
         const coord = lease.regions[r]!;
         for (let z = 0; z < size; z++)
           for (let y = 0; y < size; y++)
             for (let x = 0; x < size; x++) {
-              if (mask && !mask[r * count + x + size * (y + size * z)]) continue;
               fn(
                 [coord[0] * size + x, coord[1] * size + y, coord[2] * size + z],
                 coord,
@@ -122,16 +133,16 @@ export function runSoluteStep(
       else next.delete(id);
     };
     if ([...rules.values()].some((rule) => rule.dissolveRate > 0)) {
-      const free = new Float64Array(total);
-      for (let r = 0; r < lease.regions.length; r++) {
-        const snapshot = liquid.snapshotAmounts(lease.regions[r]!).free;
-        if (snapshot) free.set(snapshot, r * count);
-      }
-      const candidates = adjacentOccupiedMask(
+      const free: number[] = [];
+      for (let r = 0; r < lease.regions.length; r++)
+        for (const index of liquid.activeFreeIndices(lease.regions[r]!))
+          free.push(r * count + index);
+      const candidates = neighborCellIndices(
         size,
         lease.regions,
         positiveRegionNeighbors(lease.regions),
-        free
+        free,
+        false
       );
       each((p) => {
         const solid = read(p),
@@ -195,7 +206,7 @@ export function runSoluteStep(
       [...rules.values()].some((rule) => rule.precipitateRate > 0) &&
       lease.regions.some((coord) => (txn.fields(coord)?.size ?? 0) > 0)
     ) {
-      const candidates = occupiedComponentMask(txn, lease.regions, count);
+      const candidates = occupiedComponentIndices(txn, lease.regions, count);
       each((p, coord, index) => {
         const fields = txn.fields(coord),
           direction = down(liquid, p);

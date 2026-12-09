@@ -1,10 +1,11 @@
 import type { PointerEvent } from '@galfus/transport-types';
+import { getScrollY } from '../common/options';
 
-/** Orbit the camera only while the secondary pointer button is held. */
+/** Orbit with the secondary pointer button and zoom with the wheel. */
 export function createAsteroidOrbit(windowId?: number) {
   let yaw = Math.atan2(26, 32);
   let pitch = Math.atan2(22, Math.hypot(26, 32));
-  const distance = Math.hypot(26, 22, 32);
+  let distance = Math.hypot(26, 22, 32);
   let dragging: number | undefined;
   let last: readonly [number, number] = [0, 0];
   return {
@@ -13,7 +14,13 @@ export function createAsteroidOrbit(windowId?: number) {
     },
     pointer(event: PointerEvent) {
       if (windowId !== undefined && event.windowId !== windowId) return;
-      if (event.type === 'button' && event.button === 'secondary') {
+      if (event.type === 'scroll') {
+        const delta = getScrollY(event.delta);
+        if (Number.isFinite(delta)) {
+          const steps = 'pixels' in event.delta ? delta / 40 : delta;
+          distance = Math.max(6, Math.min(80, distance * Math.exp(-0.12 * steps)));
+        }
+      } else if (event.type === 'button' && event.button === 'secondary') {
         if (event.state === 'pressed' && dragging === undefined) {
           dragging = event.pointerId;
           last = event.position;

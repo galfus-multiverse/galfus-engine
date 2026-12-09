@@ -78,6 +78,59 @@ describe('liquid surface', () => {
     scheduler.dispose();
     world.dispose();
   });
+  test('edge collapse keeps identical contact and edge segments across chunks', () => {
+    const { world, scheduler, liquid } = setup();
+    try {
+      for (let x = 0; x < 4; x++)
+        world.setCell([x, -1, 1], { materialId: 1, occupancy: 255, compaction: 255 });
+      const source = {
+        world,
+        maxFlow: 1,
+        gravity: { type: 'constant', vector: [0, -1, 0] } as const,
+        getCell: ([x, y, z]: VoxelCoord) => ({
+          amount: y < 0 ? 0 : Math.max(0, 0.85 - Math.hypot(x - 1.5, y, z - 1) / 1.8),
+          flow: [0, 0, 0] as VoxelCoord
+        })
+      };
+      const raw = buildLiquidMesh(source, [0, 0, 0], { simplifyTolerance: 0 });
+      const rawRight = buildLiquidMesh(source, [1, 0, 0], { simplifyTolerance: 0 });
+      const left = buildLiquidMesh(source, [0, 0, 0]);
+      const right = buildLiquidMesh(source, [1, 0, 0]);
+
+      function seam(mesh: typeof raw, plane: number) {
+        const edges = new Set<string>();
+        const { positions, indices } = mesh;
+        for (let i = 0; i < indices.length; i += 3) {
+          for (let j = 0; j < 3; j++) {
+            const a = indices[i + j]! * 3,
+              b = indices[i + ((j + 1) % 3)]! * 3;
+            if (positions[a] !== plane || positions[b] !== plane) continue;
+            const point = (p: number) =>
+              `${positions[p + 1]!.toFixed(5)},${positions[p + 2]!.toFixed(5)}`;
+            edges.add([point(a), point(b)].sort().join(':'));
+          }
+        }
+        return [...edges].sort();
+      }
+
+      const edge = seam(raw, 2.5);
+      expect(edge.length).toBeGreaterThan(0);
+      expect(seam(rawRight, 0.5)).toEqual(edge);
+      expect(seam(left, 2.5)).toEqual(edge);
+      expect(seam(right, 0.5)).toEqual(edge);
+      expect(left.indices.length).toBeLessThan(raw.indices.length);
+      for (let i = 0; i < left.indices.length; i += 3) {
+        const normal = (j: number) =>
+          left.normals.subarray(left.indices[i + j]! * 3, left.indices[i + j]! * 3 + 3);
+        expect(normal(0)).toEqual(normal(1));
+        expect(normal(0)).toEqual(normal(2));
+      }
+    } finally {
+      liquid.dispose();
+      scheduler.dispose();
+      world.dispose();
+    }
+  });
   test('optional smoothing joins nearby liquid without changing inventory or crossing solid rock', () => {
     const materials = new MaterialRegistry([
       {
@@ -119,7 +172,9 @@ describe('liquid surface', () => {
       return new Set([...parents.keys()].map(root)).size;
     };
     const options = { surfaceThreshold: 0.08, smoothing: 1 };
-    expect(components(buildLiquidMesh(liquid, [0, 0, 0], { surfaceThreshold: 0.08 }))).toBe(2);
+    expect(
+      components(buildLiquidMesh(liquid, [0, 0, 0], { surfaceThreshold: 0.08, connectivity: 0 }))
+    ).toBe(2);
     expect(components(buildLiquidMesh(liquid, [0, 0, 0], options))).toBe(1);
     expect(liquid.stats().totalLiquid).toBe(1);
     world.addSolid([3, 3, 3], 1, 255);
@@ -153,8 +208,9 @@ describe('liquid surface', () => {
     for (let z = 0; z < 2; z++) for (let x = 0; x < 4; x++) liquid.addLiquid([x, 0, z], 0.5);
     scheduler.enqueue([a, b]);
     expect(liquid.step(scheduler, scheduler.claim()!)).toBe(true);
-    const left = buildLiquidMesh(liquid, a),
-      right = buildLiquidMesh(liquid, b);
+    const shading = { flatShading: false };
+    const left = buildLiquidMesh(liquid, a, shading),
+      right = buildLiquidMesh(liquid, b, shading);
     expect(left.uv1.some((v) => Math.abs(v) > 1e-5)).toBe(true);
     for (const mesh of [left, right])
       for (let i = 0; i < mesh.positions.length; i += 3) {
@@ -190,8 +246,16 @@ describe('liquid surface', () => {
     }
     expect(seam(left, 2.5).length).toBeGreaterThan(0);
     expect(seam(left, 2.5)).toEqual(seam(right, 0.5));
-    const smoothLeft = buildLiquidMesh(liquid, a, { smoothing: 1, surfaceThreshold: 0.02 });
-    const smoothRight = buildLiquidMesh(liquid, b, { smoothing: 1, surfaceThreshold: 0.02 });
+    const smoothLeft = buildLiquidMesh(liquid, a, {
+      ...shading,
+      smoothing: 1,
+      surfaceThreshold: 0.02
+    });
+    const smoothRight = buildLiquidMesh(liquid, b, {
+      ...shading,
+      smoothing: 1,
+      surfaceThreshold: 0.02
+    });
     expect(seam(smoothLeft, 2.5).length).toBeGreaterThan(0);
     expect(seam(smoothLeft, 2.5)).toEqual(seam(smoothRight, 0.5));
     const flat = buildLiquidMesh(liquid, a, { flatShading: true });

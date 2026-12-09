@@ -1,18 +1,23 @@
 import type { Model3DComponent, Realm3D } from '@galfus/engine';
 import { LIQUID_FLOW_EFFECT } from './liquid-effect';
-import { buildLiquidMesh, type LiquidFlowMode, type LiquidSurfaceSource } from './liquid-mesh';
+import { FILM_COLUMN_REACH } from './liquid-film-columns';
+import {
+  buildLiquidMesh,
+  hasLiquidGravity,
+  type LiquidFlowMode,
+  type LiquidMeshOptions,
+  type LiquidSurfaceSource,
+  resolveLiquidMeshOptions
+} from './liquid-mesh';
+import type { PlanetMeshOptions } from './mesh';
 import type { VoxelCoord } from './types';
 import { finite } from './validation';
 
-export interface LiquidRenderOptions {
+export interface LiquidRenderOptions extends LiquidMeshOptions {
   readonly color?: readonly [number, number, number, number];
   readonly frequency?: number;
   readonly speed?: number;
   readonly contrast?: number;
-  readonly surfaceThreshold?: number;
-  readonly smoothing?: number;
-  readonly flatShading?: boolean;
-  readonly flowMode?: LiquidFlowMode;
   /** Minimum time between chunk uploads; overdue work bypasses this interval. */
   readonly minIntervalSeconds?: number;
   /** Lag warning threshold, not a guarantee under an insufficient work budget. */
@@ -27,6 +32,8 @@ type Region = {
   removing: boolean;
   lastPublishedAt?: number;
   publishedRevision: number | null;
+  empty: boolean | null;
+  signature: string | null;
 };
 export interface LiquidRenderStats {
   readonly pendingRegions: number;
@@ -44,7 +51,11 @@ export class LiquidRealmAdapter {
   readonly flowMode: LiquidFlowMode;
   readonly surfaceThreshold: number;
   readonly smoothing: number;
+  readonly connectivity: number;
   readonly flatShading: boolean;
+  readonly surfaceSupport: boolean;
+  readonly simplifyTolerance: number;
+  readonly solidMeshOptions: Required<PlanetMeshOptions>;
   readonly minIntervalSeconds: number;
   readonly maxLagSeconds: number;
   private readonly regions = new Map<string, Region>();
@@ -72,16 +83,15 @@ export class LiquidRealmAdapter {
     finite(frequency, 'frequency', 0);
     finite(speed, 'speed', 0);
     finite(contrast, 'contrast', 0, 1);
-    this.surfaceThreshold = options.surfaceThreshold ?? 0.05;
-    finite(this.surfaceThreshold, 'surfaceThreshold', Number.MIN_VALUE, 1);
-    if (this.surfaceThreshold === 1) throw new RangeError('surfaceThreshold must be less than 1');
-    this.smoothing = options.smoothing ?? 0;
-    finite(this.smoothing, 'smoothing', 0, 1);
-    this.flatShading = options.flatShading ?? false;
-    if (typeof this.flatShading !== 'boolean') throw new TypeError('Invalid flatShading');
-    this.flowMode = options.flowMode ?? 'cell';
-    if (this.flowMode !== 'cell' && this.flowMode !== 'chunk')
-      throw new Error('Invalid liquid flow mode');
+    const mesh = resolveLiquidMeshOptions(options);
+    this.surfaceThreshold = mesh.surfaceThreshold;
+    this.smoothing = mesh.smoothing;
+    this.connectivity = mesh.connectivity;
+    this.surfaceSupport = mesh.surfaceSupport;
+    this.simplifyTolerance = mesh.simplifyTolerance;
+    this.solidMeshOptions = mesh.solidMeshOptions;
+    this.flatShading = mesh.flatShading;
+    this.flowMode = mesh.flowMode;
     this.minIntervalSeconds = options.minIntervalSeconds ?? 0;
     this.maxLagSeconds = options.maxLagSeconds ?? 0.25;
     finite(this.minIntervalSeconds, 'minIntervalSeconds', 0);
@@ -120,6 +130,9 @@ export class LiquidRealmAdapter {
   private enqueue(id: string): void {
     if (!this.pending.has(id)) this.pending.set(id, undefined);
   }
+  private usesSupport(): boolean {
+    return this.surfaceSupport && hasLiquidGravity(this.liquid.gravity);
+  }
   addRegion(coord: VoxelCoord): void {
     this.check();
     const id = key(coord),
@@ -130,9 +143,67 @@ export class LiquidRealmAdapter {
         coord: [...coord] as VoxelCoord,
         release: this.liquid.world.retainChunk(coord),
         removing: false,
+        empty: true,
+        signature: null,
         publishedRevision: null
       });
     this.enqueue(id);
+  }
+  /** An absent free-liquid source in the complete meshing halo means an empty mesh. */
+  private isDry(coord: VoxelCoord): boolean {
+    const has = this.liquid.hasFreeLiquidInBox;
+    if (!has) return false;
+    const size = this.liquid.world.chunkSize;
+    // Only density samples inside emitted cells can create geometry. The wider
+    // halo used for normals is still included in dependencySignature().
+    const reach = Math.max(
+      this.usesSupport() ? 2 : 0,
+      (this.smoothing ? 1 : 0) + (this.connectivity ? 1 : 0)
+    );
+    const min: VoxelCoord = [
+      coord[0] * size - reach,
+      coord[1] * size - reach,
+      coord[2] * size - reach
+    ];
+    const max: VoxelCoord = [
+      (coord[0] + 1) * size + reach,
+      (coord[1] + 1) * size + reach,
+      (coord[2] + 1) * size + reach
+    ];
+    return !has.call(this.liquid, min, max, this.surfaceThreshold);
+  }
+  /** Track every chunk read by density filtering, normals and interpolated flow. */
+  private dependencySignature(coord: VoxelCoord): string | null {
+    const getRevision = this.liquid.freeSurfaceRevision;
+    if (!getRevision) return null;
+    const size = this.liquid.world.chunkSize;
+    // For small chunks a global invalidation is cheaper than enumerating
+    // the potentially thousands of neighbours a contact column can read.
+    const usesSupport = this.usesSupport();
+    if (usesSupport && size < 4) return null;
+    const reach =
+      1 +
+      (this.smoothing ? 1 : 0) +
+      (this.connectivity ? 1 : 0) +
+      (usesSupport
+        ? 3 +
+          FILM_COLUMN_REACH +
+          Number(!!this.solidMeshOptions.smoothing) +
+          Number(!!this.solidMeshOptions.connectivity)
+        : 0);
+    const min = Math.floor(-reach / size),
+      max = Math.floor((size + reach) / size);
+    const versions: number[] = [];
+    for (let z = min; z <= max; z++)
+      for (let y = min; y <= max; y++)
+        for (let x = min; x <= max; x++) {
+          const neighbor: VoxelCoord = [coord[0] + x, coord[1] + y, coord[2] + z];
+          versions.push(
+            getRevision.call(this.liquid, neighbor),
+            this.liquid.world.solidRevision(neighbor)
+          );
+        }
+    return versions.join(',');
   }
   setOrigin(origin: VoxelCoord): void {
     this.check();
@@ -175,16 +246,30 @@ export class LiquidRealmAdapter {
     this.lastNow = nowSeconds;
     const revision = this.liquid.world.revision;
     if (revision !== this.lastObservedRevision) {
-      for (const id of this.regions.keys()) this.enqueue(id);
+      for (const [id, region] of this.regions) {
+        // Empty regions can become visible only when water enters their
+        // local sampling box. Avoid scanning the wider contact halo while dry.
+        if (region.removing || (region.empty === true && this.isDry(region.coord))) continue;
+        const signature = this.dependencySignature(region.coord);
+        if (signature === null || signature !== region.signature) this.enqueue(id);
+      }
       this.lastObservedRevision = revision;
     }
     for (const [id, since] of this.pending)
       if (since === undefined) this.pending.set(id, nowSeconds);
+    if (maxRegions === 0) return 0;
     let processed = 0;
     try {
       for (const [id, since] of this.pending) {
-        if (processed >= maxRegions) break;
         const region = this.regions.get(id)!;
+        const dry = !region.removing && this.isDry(region.coord);
+        if (dry && region.empty === true) {
+          region.signature = null;
+          region.publishedRevision = revision;
+          this.pending.delete(id);
+          continue;
+        }
+        if (processed >= maxRegions) continue;
         if (
           !region.removing &&
           region.lastPublishedAt !== undefined &&
@@ -201,16 +286,11 @@ export class LiquidRealmAdapter {
           continue;
         }
         const start = performance.now();
-        const mesh = buildLiquidMesh(this.liquid, region.coord, {
-          flowMode: this.flowMode,
-          surfaceThreshold: this.surfaceThreshold,
-          smoothing: this.smoothing,
-          flatShading: this.flatShading
-        });
+        const mesh = dry ? undefined : buildLiquidMesh(this.liquid, region.coord, this);
         this.lastMeshMs = performance.now() - start;
-        if (mesh.revision !== this.liquid.world.revision)
+        if (mesh && mesh.revision !== this.liquid.world.revision)
           throw new Error('World changed during liquid meshing');
-        const data = mesh.positions.length
+        const data = mesh?.positions.length
           ? mesh
           : { positions: new Float32Array([0, 0, 0]), indices: new Uint32Array(0) };
         const position = this.position(region.coord),
@@ -231,13 +311,17 @@ export class LiquidRealmAdapter {
         this.lastUploadMs = performance.now() - uploadStart;
         this.lastUploadBytes = (data.positions.length / 3) * 136 + (data.indices?.byteLength ?? 0);
         region.lastPublishedAt = nowSeconds;
-        region.publishedRevision = mesh.revision;
+        region.empty = !mesh?.positions.length;
+        region.signature = this.dependencySignature(region.coord);
+        region.publishedRevision = mesh?.revision ?? revision;
         this.pending.delete(id);
         processed++;
       }
     } catch (error) {
       for (const [id, region] of this.regions) {
         this.enqueue(id);
+        region.empty = null;
+        region.signature = null;
         region.publishedRevision = null;
       }
       throw error;

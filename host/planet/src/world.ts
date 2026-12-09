@@ -16,6 +16,8 @@ interface Chunk {
   readonly materials: Uint16Array;
   readonly occupancy: Uint8Array;
   readonly compaction: Uint8Array;
+  /** Cells containing granular material with a nonzero relaxation rate. */
+  readonly granular: Set<number>;
   revision: number;
   edited: boolean;
   pins: number;
@@ -55,6 +57,12 @@ export class VoxelWorld {
   get revision(): number {
     this.assertOpen();
     return this.revisionValue;
+  }
+  /** @internal Revision of solid contents in a resident chunk; generated absence is revision zero. */
+  solidRevision(coord: VoxelCoord): number {
+    this.assertOpen();
+    this.validateCoord(coord);
+    return this.chunks.get(key(coord))?.revision ?? 0;
   }
   get residentChunks(): number {
     this.assertOpen();
@@ -135,6 +143,7 @@ export class VoxelWorld {
       materials: new Uint16Array(count),
       occupancy: new Uint8Array(count),
       compaction: new Uint8Array(count),
+      granular: new Set<number>(),
       revision: 0,
       edited: false,
       pins: 0
@@ -151,6 +160,12 @@ export class VoxelWorld {
           chunk.materials[index] = sample.materialId;
           chunk.occupancy[index] = sample.occupancy;
           chunk.compaction[index] = sample.compaction;
+          if (
+            sample.occupancy &&
+            this.materials.hasGranular &&
+            this.materials.get(sample.materialId).granular?.rate
+          )
+            chunk.granular.add(index);
         }
     this.chunks.set(id, chunk);
     this.invalidateNeighbors(coord, [0, 0, 0], [size - 1, size - 1, size - 1]);
@@ -184,6 +199,20 @@ export class VoxelWorld {
       occupancy: c.occupancy.slice(),
       compaction: c.compaction.slice()
     };
+  }
+  /** @internal Snapshot granular cells, including player-created material. */
+  granularIndices(coord: VoxelCoord): number[] {
+    return [...this.getOrCreate(coord).granular];
+  }
+
+  private updateGranular(chunk: Chunk, index: number, cell: VoxelCell): void {
+    if (
+      cell.occupancy &&
+      this.materials.hasGranular &&
+      this.materials.get(cell.materialId).granular?.rate
+    )
+      chunk.granular.add(index);
+    else chunk.granular.delete(index);
   }
 
   /** Keep a chunk resident until the returned, idempotent release function is called. */
@@ -278,6 +307,7 @@ export class VoxelWorld {
     c.materials[index] = cell.materialId;
     c.occupancy[index] = cell.occupancy;
     c.compaction[index] = cell.compaction;
+    this.updateGranular(c, index, cell);
     c.edited = true;
     c.revision = this.revisionValue;
     this.invalidateNeighbors(coord, local, local);
@@ -322,6 +352,7 @@ export class VoxelWorld {
         item.chunk.materials[item.index] = item.cell.materialId;
         item.chunk.occupancy[item.index] = item.cell.occupancy;
         item.chunk.compaction[item.index] = item.cell.compaction;
+        this.updateGranular(item.chunk, item.index, item.cell);
         item.chunk.edited = true;
         item.chunk.revision = this.revisionValue;
         this.invalidateNeighbors(item.coord, item.local, item.local);

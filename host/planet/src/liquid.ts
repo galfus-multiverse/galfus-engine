@@ -24,6 +24,9 @@ interface LiquidChunk {
   readonly coord: VoxelCoord;
   readonly amount: Float64Array;
   readonly flow: Float32Array;
+  /** Indices with free or pore liquid; maintained on committed changes. */
+  readonly active: Set<number>;
+  surfaceRevision: number;
   pore?: Float64Array;
   readonly release: () => void;
 }
@@ -47,6 +50,7 @@ export class LiquidSimulation {
   private sourceTotal = 0;
   private sinkTotal = 0;
   private activeCells = 0;
+  private candidateCells = 0;
   private lastStepMs = 0;
   private lastTemporaryBytes = 0;
   private readonly transports = new Map<string, LiquidTransport>();
@@ -222,6 +226,8 @@ export class LiquidSimulation {
         coord: [...coord] as VoxelCoord,
         amount: new Float64Array(count),
         flow: new Float32Array(count * 3),
+        active: new Set<number>(),
+        surfaceRevision: 0,
         release
       };
       this.chunks.set(id, chunk);
@@ -248,6 +254,57 @@ export class LiquidSimulation {
     this.validateChunkCoord(coord);
     const chunk = this.chunks.get(key(coord));
     return { free: chunk?.amount.slice(), pore: chunk?.pore?.slice() };
+  }
+  /** @internal Copy indices of cells containing free liquid. */
+  activeFreeIndices(coord: VoxelCoord): number[] {
+    this.check();
+    this.validateChunkCoord(coord);
+    const chunk = this.chunks.get(key(coord));
+    return chunk ? [...chunk.active].filter((index) => !!chunk.amount[index]) : [];
+  }
+  /** @internal Check whether a cell box contains enough free liquid to produce a surface. */
+  hasFreeLiquidInBox(min: VoxelCoord, max: VoxelCoord, minimumAmount: number): boolean {
+    this.check();
+    this.validateChunkCoord(min);
+    this.validateChunkCoord(max);
+    const size = this.world.chunkSize;
+    const lo = min.map((n) => Math.floor(n / size)),
+      hi = max.map((n) => Math.floor(n / size));
+    for (let z = lo[2]!; z <= hi[2]!; z++)
+      for (let y = lo[1]!; y <= hi[1]!; y++)
+        for (let x = lo[0]!; x <= hi[0]!; x++) {
+          const chunk = this.chunks.get(key([x, y, z]));
+          if (!chunk) continue;
+          for (const index of chunk.active) {
+            const amount = chunk.amount[index]!;
+            if (!amount || amount < minimumAmount) continue;
+            const cx = x * size + (index % size);
+            const cy = y * size + (Math.floor(index / size) % size);
+            const cz = z * size + Math.floor(index / (size * size));
+            if (
+              cx >= min[0] &&
+              cx <= max[0] &&
+              cy >= min[1] &&
+              cy <= max[1] &&
+              cz >= min[2] &&
+              cz <= max[2]
+            )
+              return true;
+          }
+        }
+    return false;
+  }
+  /** @internal Revision of free-liquid amounts and flow in a chunk. */
+  freeSurfaceRevision(coord: VoxelCoord): number {
+    this.check();
+    this.validateChunkCoord(coord);
+    return this.chunks.get(key(coord))?.surfaceRevision ?? 0;
+  }
+  /** @internal Copy indices containing free or pore liquid. */
+  activeIndices(coord: VoxelCoord): number[] {
+    this.check();
+    this.validateChunkCoord(coord);
+    return [...(this.chunks.get(key(coord))?.active ?? [])];
   }
   /** Read pore inventory and effective properties at the current solid state. */
   getPoreCell(position: VoxelCoord): PoreCell {
@@ -280,6 +337,7 @@ export class LiquidSimulation {
     }
     this.world.markStateChanged();
     chunk.pore[index] = next;
+    chunk.active.add(index);
     this.sourceTotal += amount;
   }
   /** Explicit sink from pore space. */
@@ -287,7 +345,8 @@ export class LiquidSimulation {
     this.check();
     finite(amount, 'amount', Number.MIN_VALUE);
     const { coord, index } = this.locate(position),
-      pore = this.chunks.get(key(coord))?.pore;
+      chunk = this.chunks.get(key(coord)),
+      pore = chunk?.pore;
     if (!pore || amount > pore[index]!) throw new RangeError('Insufficient pore liquid');
     if (!this.phaseSink && amount > this.getPrimaryAmount(position, true))
       throw new RangeError('Insufficient primary pore liquid');
@@ -296,6 +355,7 @@ export class LiquidSimulation {
       throw new RangeError('Pore sink exceeds precision');
     this.world.markStateChanged();
     pore[index] = next;
+    if (next === 0 && chunk!.amount[index] === 0) chunk!.active.delete(index);
     this.sinkTotal += amount;
   }
   /** Explicit source; rejected instead of clipped when the cell is full. */
@@ -314,6 +374,8 @@ export class LiquidSimulation {
     const chunk = this.ensureChunk(coord);
     this.world.markStateChanged();
     chunk.amount[index] = next;
+    chunk.surfaceRevision = this.world.revision;
+    chunk.active.add(index);
     this.sourceTotal += amount;
   }
   /** Explicit sink; rejected instead of clipped when insufficient liquid is present. */
@@ -330,6 +392,8 @@ export class LiquidSimulation {
       throw new RangeError('Liquid sink exceeds precision');
     this.world.markStateChanged();
     chunk.amount[index] = next;
+    chunk.surfaceRevision = this.world.revision;
+    if (next === 0 && !chunk.pore?.[index]) chunk.active.delete(index);
     this.sinkTotal += amount;
     if (next === 0) chunk.flow.fill(0, index * 3, index * 3 + 3);
   }
@@ -363,8 +427,9 @@ export class LiquidSimulation {
       releaseEmpty: (coord) => this.releaseEmptyChunk(coord),
       transports: [...this.transports.values()],
       phase: this.phase,
-      record: (cells, ms, bytes) => {
+      record: (cells, candidates, ms, bytes) => {
         this.activeCells = cells;
+        this.candidateCells = candidates;
         this.lastStepMs = ms;
         this.lastTemporaryBytes = bytes;
       }
@@ -396,6 +461,7 @@ export class LiquidSimulation {
       liquidChunks: this.chunks.size,
       residentBytes,
       activeCells: this.activeCells,
+      candidateCells: this.candidateCells,
       wetFreeCells,
       wetPoreCells,
       lastStepMs: this.lastStepMs,

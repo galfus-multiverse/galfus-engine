@@ -21,7 +21,8 @@ export function occupiedFaceMask(
   regions: readonly VoxelCoord[],
   positive: Int32Array,
   first: Float64Array,
-  second?: Float64Array
+  second?: Float64Array,
+  occupied?: readonly number[]
 ): Uint8Array {
   const count = size ** 3,
     total = count * regions.length,
@@ -33,8 +34,8 @@ export function occupiedFaceMask(
       if (next >= 0) negative[next * 3 + axis] = r;
     }
   const mask = new Uint8Array(total);
-  for (let a = 0; a < total; a++) {
-    if (!first[a] && !second?.[a]) continue;
+  const mark = (a: number) => {
+    if (!first[a] && !second?.[a]) return;
     mask[a]! |= 7;
     const r = Math.floor(a / count),
       localIndex = a % count;
@@ -52,8 +53,52 @@ export function occupiedFaceMask(
       }
       mask[prior]! |= 1 << axis;
     }
-  }
+  };
+  if (occupied) for (const a of occupied) mark(a);
+  else for (let a = 0; a < total; a++) mark(a);
   return mask;
+}
+
+/** Occupied cells and their face neighbors, in canonical region/local order. */
+export function neighborCellIndices(
+  size: number,
+  regions: readonly VoxelCoord[],
+  positive: Int32Array,
+  occupied: readonly number[],
+  includeOccupied = true
+): number[] {
+  const count = size ** 3,
+    strides = [1, size, size * size];
+  const negative = new Int32Array(positive.length).fill(-1);
+  for (let r = 0; r < regions.length; r++)
+    for (let axis = 0; axis < 3; axis++) {
+      const next = positive[r * 3 + axis]!;
+      if (next >= 0) negative[next * 3 + axis] = r;
+    }
+  const result = new Set<number>(includeOccupied ? occupied : []);
+  for (const a of occupied) {
+    const region = Math.floor(a / count),
+      index = a % count;
+    const local = [
+      index % size,
+      Math.floor(index / size) % size,
+      Math.floor(index / (size * size))
+    ];
+    for (let axis = 0; axis < 3; axis++) {
+      const stride = strides[axis]!;
+      if (local[axis]! > 0) result.add(a - stride);
+      else {
+        const prior = negative[region * 3 + axis]!;
+        if (prior >= 0) result.add(prior * count + index + (size - 1) * stride);
+      }
+      if (local[axis]! < size - 1) result.add(a + stride);
+      else {
+        const next = positive[region * 3 + axis]!;
+        if (next >= 0) result.add(next * count + index - (size - 1) * stride);
+      }
+    }
+  }
+  return [...result].sort((a, b) => a - b);
 }
 
 /** Cells adjacent to occupied inputs, including across leased chunk borders. */

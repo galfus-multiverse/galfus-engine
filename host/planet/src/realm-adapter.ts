@@ -1,6 +1,7 @@
 import type { Model3DComponent, Realm3D } from '@galfus/engine';
 import {
   buildPlanetMesh,
+  DEFAULT_MESH_CONNECTIVITY,
   type MaterialColor,
   type PlanetMesh,
   type PlanetMeshOptions
@@ -16,9 +17,10 @@ type Region = {
   body: boolean;
   removing: boolean;
   publishedRevision: number | null;
+  signature: string | null;
   releaseChunk: () => void;
 };
-export type PlanetRegionStatus = Readonly<Omit<Region, 'releaseChunk'>>;
+export type PlanetRegionStatus = Readonly<Omit<Region, 'releaseChunk' | 'signature'>>;
 const key = (p: VoxelCoord) => p.join(',');
 
 /** Publishes registered chunks through a bound Realm3D; owns its models, geometries and colliders. */
@@ -73,6 +75,7 @@ export class PlanetRealmAdapter {
         body: false,
         removing: false,
         publishedRevision: null,
+        signature: null,
         releaseChunk: this.world.retainChunk(coord)
       });
     this.pending.add(id);
@@ -85,7 +88,7 @@ export class PlanetRealmAdapter {
     this.check();
     const found = this.regions.get(key(coord));
     if (!found) return undefined;
-    const { releaseChunk: _releaseChunk, ...status } = found;
+    const { releaseChunk: _releaseChunk, signature: _signature, ...status } = found;
     return { ...status, coord: [...found.coord] as VoxelCoord };
   }
   /** Rebase existing models. Call sync before relying on rendered or collision positions. */
@@ -101,12 +104,32 @@ export class PlanetRealmAdapter {
     }
     for (const id of this.regions.keys()) this.pending.add(id);
   }
+  /** Revisions covering the expanded sampling halo of optional filters. */
+  private dependencySignature(coord: VoxelCoord): string {
+    const size = this.world.chunkSize;
+    const reach =
+      1 +
+      (this.meshOptions.smoothing ? 1 : 0) +
+      ((this.meshOptions.connectivity ?? DEFAULT_MESH_CONNECTIVITY) ? 1 : 0);
+    const min = Math.floor(-reach / size),
+      max = Math.floor((size + reach) / size);
+    const versions: number[] = [];
+    for (let z = min; z <= max; z++)
+      for (let y = min; y <= max; y++)
+        for (let x = min; x <= max; x++)
+          versions.push(this.world.solidRevision([coord[0] + x, coord[1] + y, coord[2] + z]));
+    return versions.join(',');
+  }
   /** Consume the world's dirty queue. One adapter must own this queue. Flushes each region separately. */
   sync(maxRegions = Infinity): number {
     this.check();
     if (maxRegions !== Infinity && (!Number.isSafeInteger(maxRegions) || maxRegions < 0))
       throw new RangeError('maxRegions must be a nonnegative integer or Infinity');
     let processed = 0;
+    if (this.meshOptions.smoothing || (this.meshOptions.connectivity ?? DEFAULT_MESH_CONNECTIVITY))
+      for (const [id, region] of this.regions)
+        if (!region.removing && this.dependencySignature(region.coord) !== region.signature)
+          this.pending.add(id);
     for (const coord of this.world.takeDirtyChunks())
       if (this.regions.has(key(coord))) this.pending.add(key(coord));
     try {
@@ -151,6 +174,7 @@ export class PlanetRealmAdapter {
         }
         this.realm.flush();
         region.publishedRevision = mesh.revision;
+        region.signature = this.dependencySignature(region.coord);
         this.pending.delete(id);
         processed++;
       }
@@ -159,6 +183,7 @@ export class PlanetRealmAdapter {
       for (const [id, region] of this.regions) {
         this.pending.add(id);
         region.publishedRevision = null;
+        region.signature = null;
       }
       throw error;
     }

@@ -4,12 +4,17 @@ import { runDemoLoop } from '../common/loop';
 import { createDemoSession, type HostDemoOptions } from '../common/options';
 import { ASTEROID_REGIONS, createAsteroidWorld } from './asteroid-world';
 import { createAsteroidOrbit } from './asteroid-orbit';
-import { asteroidColor, facetedAsteroidMesh } from './asteroid-visuals';
+import {
+  ASTEROID_LIQUID_MESH,
+  ASTEROID_TERRAIN_MESH,
+  asteroidColor,
+  facetedAsteroidMesh
+} from './asteroid-visuals';
 
 /** Small interactive voxel asteroid, driven entirely by the host planet package. */
 export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void> {
   const { runtime, targetId, windowId, maxFrames, headless } = createDemoSession(
-    'Galfus PLNT-1 | Right drag: orbit  G: chunks  E: excavate  W: water  P: pause',
+    'Galfus PLNT-1 | Right drag: orbit  Wheel: zoom  G: chunks  E: excavate  W: water  P: pause',
     options
   );
   const scene = createAsteroidWorld();
@@ -39,13 +44,11 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
       asteroidColor,
       [0, 0, 0],
       facetedAsteroidMesh,
-      { smoothing: 1 }
+      ASTEROID_TERRAIN_MESH
     );
     const water = new LiquidRealmAdapter(scene.liquid, realm, {
       color: [0.04, 0.35, 0.9, 1],
-      surfaceThreshold: 0.012,
-      smoothing: 1,
-      flatShading: true,
+      ...ASTEROID_LIQUID_MESH,
       frequency: 1.4,
       contrast: 0,
       minIntervalSeconds: 0.2
@@ -113,9 +116,10 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
           if (elapsed >= 0.1) {
             elapsed = 0;
             scene.step();
-            water.sync(performance.now() / 1000, 2);
           }
         }
+        // Finish pending visual updates even while the simulation is paused.
+        water.sync(performance.now() / 1000, 1);
       });
       if (headless) {
         scene.step();
@@ -124,7 +128,7 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
         water.sync(performance.now() / 1000);
       }
       console.log(
-        '[plnt1] Right drag: orbit | G: chunk bounds | E: excavate | W: add water | P: pause | Esc: exit'
+        '[plnt1] Right drag: orbit | Wheel: zoom | G: chunk bounds | E: excavate | W: add water | P: pause | Esc: exit'
       );
       await runDemoLoop(runtime, { windowId, maxFrames, exitKeys: ['escape', 'q'] });
     } finally {

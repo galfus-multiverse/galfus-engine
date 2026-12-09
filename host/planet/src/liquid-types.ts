@@ -35,6 +35,8 @@ export interface LiquidStats {
   readonly liquidChunks: number;
   readonly residentBytes: number;
   readonly activeCells: number;
+  /** Cells examined for liquid capacity and transport in the last step. */
+  readonly candidateCells: number;
   /** Resident cells with nonzero inventory; activeCells counts the last leased group. */
   readonly wetFreeCells: number;
   readonly wetPoreCells: number;

@@ -12,7 +12,7 @@ import { PlanetScheduler, type RegionStepLease } from './scheduler';
 import type { VoxelCoord } from './types';
 import { finite, integer } from './validation';
 import type { LiquidSurfaceSource } from './liquid-mesh';
-import { occupiedFaceMask, positiveRegionNeighbors } from './region-neighbors';
+import { neighborCellIndices, occupiedFaceMask, positiveRegionNeighbors } from './region-neighbors';
 
 export interface ImmiscibleOptions {
   readonly primaryDensity: number;
@@ -70,6 +70,7 @@ export class ImmiscibleSimulation {
     this.primarySurface = {
       world: liquid.world,
       maxFlow: liquid.maxFlow,
+      gravity: liquid.gravity,
       getCell: (position) => {
         const cell = this.getCell(position);
         return { amount: cell.primary, flow: cell.primaryFlow };
@@ -78,6 +79,7 @@ export class ImmiscibleSimulation {
     this.secondarySurface = {
       world: liquid.world,
       maxFlow: liquid.maxFlow,
+      gravity: liquid.gravity,
       getCell: (position) => {
         const cell = this.getCell(position);
         return { amount: cell.secondary, flow: cell.secondaryFlow };
@@ -328,6 +330,16 @@ export class ImmiscibleSimulation {
         poreTransfers: PoreTransfer[] = [];
       const regionNeighbors = positiveRegionNeighbors(lease.regions),
         strides = [1, size, size * size];
+      const occupied: number[] = [];
+      const activeByRegion = lease.regions.map((coord, r) => {
+        const indices = this.liquid.activeIndices(coord);
+        for (const index of indices) occupied.push(r * count + index);
+        return indices;
+      });
+      const candidates =
+        occupied.length * 16 >= total
+          ? Array.from({ length: total }, (_, i) => i)
+          : neighborCellIndices(size, lease.regions, regionNeighbors, occupied);
       const position = (r: number, i: number): VoxelCoord => {
         const coord = lease.regions[r]!;
         return [
@@ -349,7 +361,7 @@ export class ImmiscibleSimulation {
           poreOil = poreFields?.get(SECONDARY);
         const freeDispersion = freeFields?.get(DISPERSED),
           poreDispersion = poreFields?.get(DISPERSED);
-        for (let local = 0; local < count; local++) {
+        for (const local of activeByRegion[r]!) {
           const i = r * count + local;
           oil[i] = freeOil?.[local] ?? 0;
           oilPore[i] = poreOil?.[local] ?? 0;
@@ -369,30 +381,42 @@ export class ImmiscibleSimulation {
         }
       }
       let porePermeability: Float64Array | undefined;
-      if (oilPore.some((amount) => amount !== 0)) {
+      if (occupied.some((i) => oilPore[i] !== 0)) {
         porePermeability = new Float64Array(total);
         const permeabilityByMaterial = new Map<number, number>();
-        for (let r = 0; r < lease.regions.length; r++) {
-          const snapshot = world.getChunk(lease.regions[r]!);
-          for (let i = 0; i < count; i++) {
-            if (!snapshot.occupancy[i]) continue;
-            const id = snapshot.materials[i]!,
-              compaction = snapshot.compaction[i]!;
-            const cacheKey = id * 256 + compaction;
-            let permeability = permeabilityByMaterial.get(cacheKey);
-            if (permeability === undefined) {
-              permeability = world.materials.effective(id, compaction).permeability;
-              permeabilityByMaterial.set(cacheKey, permeability);
-            }
-            porePermeability[r * count + i] = permeability;
+        let previousRegion = -1;
+        let snapshot: ReturnType<typeof world.getChunk> | undefined;
+        for (const global of candidates) {
+          const r = Math.floor(global / count),
+            i = global % count;
+          if (r !== previousRegion) {
+            snapshot = world.getChunk(lease.regions[r]!);
+            previousRegion = r;
           }
+          if (!snapshot!.occupancy[i]) continue;
+          const id = snapshot!.materials[i]!,
+            compaction = snapshot!.compaction[i]!;
+          const cacheKey = id * 256 + compaction;
+          let permeability = permeabilityByMaterial.get(cacheKey);
+          if (permeability === undefined) {
+            permeability = world.materials.effective(id, compaction).permeability;
+            permeabilityByMaterial.set(cacheKey, permeability);
+          }
+          porePermeability[r * count + i] = permeability;
         }
       }
       const densitySign = Math.sign(this.secondaryDensity - this.primaryDensity);
       const densityContrast =
         Math.abs(this.secondaryDensity - this.primaryDensity) /
         Math.max(this.primaryDensity, this.secondaryDensity);
-      const faces = occupiedFaceMask(size, lease.regions, regionNeighbors, movable, movablePore);
+      const faces = occupiedFaceMask(
+        size,
+        lease.regions,
+        regionNeighbors,
+        movable,
+        movablePore,
+        occupied
+      );
       const exchange = (a: number, b: number, axis: number, gravity: number, isPore: boolean) => {
         if (!gravity || !densitySign || !densityContrast) return;
         const secondaryDirection = Math.sign(gravity) * densitySign;
@@ -451,36 +475,36 @@ export class ImmiscibleSimulation {
           }
         }
       };
-      for (let r = 0; r < lease.regions.length; r++)
-        for (let i = 0; i < count; i++) {
-          const x = i % size,
-            y = Math.floor(i / size) % size,
-            z = Math.floor(i / (size * size));
-          const a = r * count + i;
-          if (!faces[a]) continue;
-          for (let axis = 0; axis < 3; axis++) {
-            if (!(faces[a]! & (1 << axis))) continue;
-            const local = axis === 0 ? x : axis === 1 ? y : z;
-            const stride = strides[axis]!;
-            let b = a + stride;
-            if (local === size - 1) {
-              const nr = regionNeighbors[r * 3 + axis]!;
-              if (nr < 0) continue;
-              b = nr * count + i - (size - 1) * stride;
-            }
-            if (!movable[a] && !movable[b] && !movablePore[a] && !movablePore[b]) continue;
-            const p = position(r, i);
-            const gravity =
-              faceGravity(this.liquid.gravity, p[0], p[1], p[2], axis, world.cellSize) *
-              this.liquid.gravityScale;
-            exchange(a, b, axis, gravity, false);
-            // Pore displacement is only possible through mutually permeable solids.
-            if (oilPore[a] || oilPore[b]) {
-              const permeability = Math.min(porePermeability![a]!, porePermeability![b]!);
-              exchange(a, b, axis, gravity * permeability, true);
-            }
+      for (const a of candidates) {
+        const r = Math.floor(a / count),
+          i = a % count;
+        const x = i % size,
+          y = Math.floor(i / size) % size,
+          z = Math.floor(i / (size * size));
+        if (!faces[a]) continue;
+        for (let axis = 0; axis < 3; axis++) {
+          if (!(faces[a]! & (1 << axis))) continue;
+          const local = axis === 0 ? x : axis === 1 ? y : z;
+          const stride = strides[axis]!;
+          let b = a + stride;
+          if (local === size - 1) {
+            const nr = regionNeighbors[r * 3 + axis]!;
+            if (nr < 0) continue;
+            b = nr * count + i - (size - 1) * stride;
+          }
+          if (!movable[a] && !movable[b] && !movablePore[a] && !movablePore[b]) continue;
+          const p = position(r, i);
+          const gravity =
+            faceGravity(this.liquid.gravity, p[0], p[1], p[2], axis, world.cellSize) *
+            this.liquid.gravityScale;
+          exchange(a, b, axis, gravity, false);
+          // Pore displacement is only possible through mutually permeable solids.
+          if (oilPore[a] || oilPore[b]) {
+            const permeability = Math.min(porePermeability![a]!, porePermeability![b]!);
+            exchange(a, b, axis, gravity * permeability, true);
           }
         }
+      }
       const secondaryTransfers = transfers.map((t) => ({
         source: t.destination,
         destination: t.source,

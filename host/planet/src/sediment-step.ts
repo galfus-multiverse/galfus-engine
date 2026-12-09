@@ -1,8 +1,8 @@
 import type { LiquidSimulation } from './liquid';
 import { poreProperties } from './liquid-pore';
-import { adjacentOccupiedMask, positiveRegionNeighbors } from './region-neighbors';
+import { neighborCellIndices, positiveRegionNeighbors } from './region-neighbors';
 import type { PlanetScheduler, RegionStepLease } from './scheduler';
-import { occupiedComponentMask, SedimentStore } from './sediment-store';
+import { occupiedComponentIndices, SedimentStore } from './sediment-store';
 import type { VoxelCell, VoxelCoord } from './types';
 
 export interface SedimentDebts {
@@ -152,14 +152,25 @@ export function runSedimentStep(
     };
     const eachCell = (
       visit: (p: VoxelCoord, coord: VoxelCoord, index: number) => void,
-      mask?: Uint8Array
+      indices?: readonly number[]
     ) => {
+      if (indices) {
+        for (const global of indices) {
+          const r = Math.floor(global / count),
+            index = global % count,
+            coord = lease.regions[r]!;
+          const x = index % size,
+            y = Math.floor(index / size) % size,
+            z = Math.floor(index / (size * size));
+          visit([coord[0] * size + x, coord[1] * size + y, coord[2] * size + z], coord, index);
+        }
+        return;
+      }
       for (let r = 0; r < lease.regions.length; r++) {
         const coord = lease.regions[r]!;
         for (let z = 0; z < size; z++)
           for (let y = 0; y < size; y++)
             for (let x = 0; x < size; x++) {
-              if (mask && !mask[r * count + x + size * (y + size * z)]) continue;
               visit(
                 [coord[0] * size + x, coord[1] * size + y, coord[2] * size + z],
                 coord,
@@ -170,16 +181,16 @@ export function runSedimentStep(
     };
     // Erode only where an adjacent free-liquid cell has sufficient measured flow.
     if (world.materials.hasErosion) {
-      const free = new Float64Array(total);
-      for (let r = 0; r < lease.regions.length; r++) {
-        const snapshot = liquid.snapshotAmounts(lease.regions[r]!).free;
-        if (snapshot) free.set(snapshot, r * count);
-      }
-      const candidates = adjacentOccupiedMask(
+      const free: number[] = [];
+      for (let r = 0; r < lease.regions.length; r++)
+        for (const index of liquid.activeFreeIndices(lease.regions[r]!))
+          free.push(r * count + index);
+      const candidates = neighborCellIndices(
         size,
         lease.regions,
         positiveRegionNeighbors(lease.regions),
-        free
+        free,
+        false
       );
       eachCell((p) => {
         const cell = read(p);
@@ -227,7 +238,7 @@ export function runSedimentStep(
       world.materials.hasSettling &&
       lease.regions.some((coord) => (txn.fields(coord)?.size ?? 0) > 0)
     ) {
-      const candidates = occupiedComponentMask(txn, lease.regions, count);
+      const candidates = occupiedComponentIndices(txn, lease.regions, count);
       eachCell((p, coord, index) => {
         const fields = txn.fields(coord);
         if (!fields) return;
@@ -268,7 +279,12 @@ export function runSedimentStep(
       }, candidates);
     }
     // Granular solids move only along the dominant local gravity axis, conserving material and compaction.
-    if (world.materials.hasGranular)
+    if (world.materials.hasGranular) {
+      const granular: number[] = [];
+      for (let r = 0; r < lease.regions.length; r++)
+        for (const index of world.granularIndices(lease.regions[r]!))
+          granular.push(r * count + index);
+      granular.sort((a, b) => a - b);
       eachCell((p) => {
         const cell = read(p),
           initial = original(p);
@@ -306,7 +322,8 @@ export function runSedimentStep(
           compaction: cell.compaction
         });
         consume(next.granular, debtKey, units);
-      });
+      }, granular);
+    }
     const apply = world.prepareSolidBatch([...changes.values()]);
     if (!scheduler.complete(lease)) {
       txn.rollback();

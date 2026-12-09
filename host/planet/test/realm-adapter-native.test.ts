@@ -56,8 +56,8 @@ native('planet Realm3D adapter', () => {
       adapter.sync();
       expect(adapter.pendingCount).toBe(0);
       expect(adapter.getRegion([0, -1, 0])?.publishedRevision).toBe(world.revision);
-      expect(hit(3.5)!.distance).toBeGreaterThan(2.1);
-      expect(hit(4.5)!.distance).toBeGreaterThan(2.1);
+      expect(hit(3.5)!.distance).toBeGreaterThan(2.05);
+      expect(hit(4.5)!.distance).toBeGreaterThan(2.05);
       adapter.setOrigin([100, 0, 0]);
       adapter.sync();
       expect(hit(-98.5)?.distance).toBeCloseTo(2, 2);
@@ -112,7 +112,7 @@ native('planet Realm3D adapter', () => {
       expect(realm.raycast([1.5, 2, 1.5], [0, -1, 0], 5)[0]?.distance).toBeCloseTo(2, 2);
       world.removeSolid([10_000_001, -1, 1], 255);
       adapter.sync();
-      expect(realm.raycast([1.5, 2, 1.5], [0, -1, 0], 5)[0]!.distance).toBeGreaterThan(2.1);
+      expect(realm.raycast([1.5, 2, 1.5], [0, -1, 0], 5)[0]!.distance).toBeGreaterThan(2.05);
     } finally {
       adapter.dispose();
       world.dispose();
@@ -169,6 +169,50 @@ native('planet Realm3D adapter', () => {
       expect([...realm.getGeometries()].length).toBe(0);
     } finally {
       scheduler.dispose();
+      adapter.dispose();
+      world.dispose();
+      realm.dispose();
+      transport.dispose();
+    }
+  });
+  test('filtered terrain republishes when edits reach beyond the default dirty halo', () => {
+    const transport = createBunTransport({ headless: true });
+    const realm = new Realm3D(989);
+    realm.bindEngine(transport.engine);
+    const materials = new MaterialRegistry([
+      {
+        id: 1,
+        name: 'rock',
+        density: 1,
+        hardness: 1,
+        porosity: 0,
+        permeability: 0,
+        compaction: { density: 1, hardness: 1, porosity: 1, permeability: 1 }
+      }
+    ]);
+    const world = new VoxelWorld({
+      materials,
+      generator: createFlatGenerator({ materialId: 1, height: -10, compactionDepth: 1 }),
+      chunkSize: 4,
+      maxChunks: 2
+    });
+    const adapter = new PlanetRealmAdapter(
+      world,
+      realm,
+      realm.createMaterial({}).materialId,
+      undefined,
+      undefined,
+      undefined,
+      { smoothing: 1, connectivity: 1 }
+    );
+    try {
+      adapter.addRegion([0, 0, 0]);
+      adapter.addRegion([1, 0, 0]);
+      adapter.sync();
+      world.addSolid([6, 1, 1], 1, 255);
+      expect(adapter.sync()).toBe(2);
+      expect(adapter.getRegion([0, 0, 0])!.publishedRevision).toBe(world.revision);
+    } finally {
       adapter.dispose();
       world.dispose();
       realm.dispose();

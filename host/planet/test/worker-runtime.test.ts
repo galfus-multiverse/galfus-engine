@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { PlanetWorkerRuntime } from '../src';
 import type {
+  LiquidMesh,
   PlanetWorkerCommand,
   PlanetWorkerConfig,
   PlanetWorkerResponse,
@@ -153,9 +154,18 @@ describe('authoritative worker runtime', () => {
     expect([...colors].every((value, index) => value === [0.25, 0.5, 0.75, 1][index % 4])).toBe(
       true
     );
-    const mesh = send({ kind: 'mesh', coord: region, surface: 'primary' });
-    expect(mesh.transfer).toHaveLength(6);
-    expect((mesh.value as { revision: number }).revision).toBe(revision);
+    for (const surface of ['primary', 'secondary'] as const) {
+      const mesh = send({ kind: 'mesh', coord: region, surface });
+      const { indices, normals, revision: meshRevision } = mesh.value as LiquidMesh;
+      expect(mesh.transfer).toHaveLength(6);
+      expect(meshRevision).toBe(revision);
+      expect(indices.length).toBeGreaterThan(0);
+      for (let i = 0; i < indices.length; i += 3) {
+        const [a, b, c] = indices.subarray(i, i + 3).map((vertex) => vertex * 3);
+        expect(normals.subarray(a!, a! + 3)).toEqual(normals.subarray(b!, b! + 3));
+        expect(normals.subarray(a!, a! + 3)).toEqual(normals.subarray(c!, c! + 3));
+      }
+    }
     const result = send({ kind: 'step', simulation: 'liquid', regions: [region] });
     expect(result.value).toEqual({ committed: true, blocked: false });
     expect(revision).toBeGreaterThan(staleRevision + 1);

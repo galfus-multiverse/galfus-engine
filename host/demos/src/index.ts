@@ -11,6 +11,8 @@ export * from './multiverse/mv2-rtt-reuse';
 export * from './multiverse/mv3-cycle';
 export * from './multiverse/mv4-anti-aliasing';
 export * from './planet/plnt1-asteroid';
+export * from './planet/plnt2-aquarium';
+export * from './planet/plnt3-lake';
 export * from './physics/anchor1-kinematic';
 export * from './physics/phys2d1-arena';
 export * from './physics/phys2d2-chains';

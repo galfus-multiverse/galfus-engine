@@ -9,6 +9,8 @@ import { runDemoMv2 } from './multiverse/mv2-rtt-reuse';
 import { runDemoMv3 } from './multiverse/mv3-cycle';
 import { runDemoMv4 } from './multiverse/mv4-anti-aliasing';
 import { runDemoPlnt1 } from './planet/plnt1-asteroid';
+import { runDemoPlnt2 } from './planet/plnt2-aquarium';
+import { runDemoPlnt3 } from './planet/plnt3-lake';
 import { runDemoAnchor1 } from './physics/anchor1-kinematic';
 import { runDemoPhys2d1 } from './physics/phys2d1-arena';
 import { runDemoPhys2d2 } from './physics/phys2d2-chains';
@@ -87,6 +89,24 @@ export const DEMO_CATALOG: readonly DemoDescriptor[] = [
     tags: ['planet', 'voxel', 'asteroid', 'water', 'radial-gravity', 'terrain'],
     description: 'A small editable asteroid with porous materials and radial liquid flow.',
     run: runDemoPlnt1
+  },
+  {
+    id: 'plnt2',
+    aliases: ['planet-aquarium', 'voxel-aquarium'],
+    title: 'Voxel Aquarium and Layered Terrain',
+    category: 'Planet (plnt)',
+    tags: ['planet', 'voxel', 'aquarium', 'water', 'gravity', 'terrain'],
+    description: 'A layered editable aquarium with downward gravity and flowing water.',
+    run: runDemoPlnt2
+  },
+  {
+    id: 'plnt3',
+    aliases: ['planet-lake', 'voxel-lake'],
+    title: 'Small Voxel Lake',
+    category: 'Planet (plnt)',
+    tags: ['planet', 'voxel', 'lake', 'waterfall', 'water', 'shoreline', 'terrain'],
+    description: 'A small lake with a recirculating waterfall and shallow banks.',
+    run: runDemoPlnt3
   },
   // 1. Host & Interaction (4 demos)
   {

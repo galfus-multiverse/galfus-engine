@@ -1,5 +1,5 @@
 import { faceGravity } from './liquid-gravity';
-import { occupiedFaceMask, positiveRegionNeighbors } from './region-neighbors';
+import { neighborCellIndices, occupiedFaceMask, positiveRegionNeighbors } from './region-neighbors';
 import type { LiquidSimulation } from './liquid';
 import type { VoxelCoord } from './types';
 import type { PoreTransfer } from './liquid-transport';
@@ -16,6 +16,8 @@ interface PorousInput {
   readonly primaryAvailable?: Float64Array;
   readonly minSecondaryPermeability: number;
   readonly phaseViscosity?: Float64Array;
+  /** Stable indices with free or pore liquid in this snapshot. */
+  readonly occupied?: readonly number[];
 }
 
 /** Compute a conservative porous exchange from a stable post-free-flow snapshot. */
@@ -29,15 +31,17 @@ export function computePorousExchange(input: PorousInput): {
   const n = free.length,
     size = liquid.world.chunkSize,
     count = size ** 3;
-  // No edge can exchange liquid if the snapshot is dry or all pores are sealed.
-  // Return independent arrays, as in the normal transaction path.
-  let wet = false,
-    permeable = false;
-  for (let i = 0; i < n && (!wet || !permeable); i++) {
-    wet ||= !!free[i] || !!pore[i];
-    permeable ||= !!permeability[i];
-  }
-  if (!wet || !permeable)
+  const regionNeighbors = positiveRegionNeighbors(regions),
+    strides = [1, size, size * size];
+  const fallback: number[] = [];
+  if (!input.occupied) for (let i = 0; i < n; i++) if (free[i] || pore[i]) fallback.push(i);
+  const occupied = input.occupied ?? fallback;
+  const faceCells =
+    occupied.length * 16 >= n
+      ? Array.from({ length: n }, (_, i) => i)
+      : neighborCellIndices(size, regions, regionNeighbors, occupied);
+  // No exchange is possible without wet cells or a permeable cell touching them.
+  if (!occupied.length || !faceCells.some((i) => !!permeability[i]))
     return { free: free.slice(), pore: pore.slice(), workBytes: n * 16, transfers: [] };
   const mass = new Float64Array(n * 2),
     cap = new Float64Array(n * 2);
@@ -51,10 +55,11 @@ export function computePorousExchange(input: PorousInput): {
     room = new Float64Array(n * 2),
     received = new Float64Array(n * 2);
   const transfers: PoreTransfer[] = [];
-  for (let i = 0; i < n * 2; i++) room[i] = cap[i]! - mass[i]!;
-  const regionNeighbors = positiveRegionNeighbors(regions),
-    strides = [1, size, size * size];
-  const faces = occupiedFaceMask(size, regions, regionNeighbors, free, pore);
+  for (const i of faceCells) {
+    room[i] = cap[i]! - mass[i]!;
+    room[n + i] = cap[n + i]! - mass[n + i]!;
+  }
+  const faces = occupiedFaceMask(size, regions, regionNeighbors, free, pore, occupied);
   const viscosity = input.phaseViscosity;
   const factor = Math.min(1 / 6, (liquid.stepSeconds * liquid.mobility) / liquid.viscosity / 6);
   const conductivity = (value: number) => value / (1 + value);
@@ -69,42 +74,41 @@ export function computePorousExchange(input: PorousInput): {
       if (!Number.isFinite(proposal)) throw new RangeError('Non-finite porous transfer');
       if (proposal) visit(a, b, proposal);
     };
-    for (let r = 0; r < regions.length; r++) {
+    for (const a of faceCells) {
+      const r = Math.floor(a / count),
+        index = a % count;
       const coord = regions[r]!;
-      for (let z = 0; z < size; z++)
-        for (let y = 0; y < size; y++)
-          for (let x = 0; x < size; x++) {
-            const index = x + size * (y + size * z),
-              a = r * count + index,
-              pa = conductivity(permeability[a]!);
-            if (!faces[a]) continue;
-            edge(a, n + a, pa, 0);
-            for (let axis = 0; axis < 3; axis++) {
-              if (!(faces[a]! & (1 << axis))) continue;
-              const local = axis === 0 ? x : axis === 1 ? y : z;
-              const stride = strides[axis]!;
-              let b = a + stride;
-              if (local === size - 1) {
-                const nr = regionNeighbors[r * 3 + axis]!;
-                if (nr < 0) continue;
-                b = nr * count + index - (size - 1) * stride;
-              }
-              if (!mass[a] && !mass[b] && !mass[n + a] && !mass[n + b]) continue;
-              const pb = conductivity(permeability[b]!);
-              if (!pa && !pb) continue;
-              const gravity = faceGravity(
-                liquid.gravity,
-                coord[0] * size + x,
-                coord[1] * size + y,
-                coord[2] * size + z,
-                axis,
-                liquid.world.cellSize
-              );
-              edge(a, n + b, pb, gravity);
-              edge(n + a, b, pa, gravity);
-              edge(n + a, n + b, Math.min(pa, pb), gravity);
-            }
-          }
+      const x = index % size,
+        y = Math.floor(index / size) % size,
+        z = Math.floor(index / (size * size));
+      const pa = conductivity(permeability[a]!);
+      if (!faces[a]) continue;
+      edge(a, n + a, pa, 0);
+      for (let axis = 0; axis < 3; axis++) {
+        if (!(faces[a]! & (1 << axis))) continue;
+        const local = axis === 0 ? x : axis === 1 ? y : z;
+        const stride = strides[axis]!;
+        let b = a + stride;
+        if (local === size - 1) {
+          const nr = regionNeighbors[r * 3 + axis]!;
+          if (nr < 0) continue;
+          b = nr * count + index - (size - 1) * stride;
+        }
+        if (!mass[a] && !mass[b] && !mass[n + a] && !mass[n + b]) continue;
+        const pb = conductivity(permeability[b]!);
+        if (!pa && !pb) continue;
+        const gravity = faceGravity(
+          liquid.gravity,
+          coord[0] * size + x,
+          coord[1] * size + y,
+          coord[2] * size + z,
+          axis,
+          liquid.world.cellSize
+        );
+        edge(a, n + b, pb, gravity);
+        edge(n + a, b, pa, gravity);
+        edge(n + a, n + b, Math.min(pa, pb), gravity);
+      }
     }
   };
   const cacheLimit = liquid.maxCachedFaces;

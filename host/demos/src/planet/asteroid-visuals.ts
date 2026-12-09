@@ -1,4 +1,12 @@
-import type { PlanetMesh } from '@galfus/planet';
+import type { LiquidMeshOptions, PlanetMesh, PlanetMeshOptions } from '@galfus/planet';
+
+export const ASTEROID_TERRAIN_MESH = { smoothing: 1, connectivity: 1 } satisfies PlanetMeshOptions;
+export const ASTEROID_LIQUID_MESH = {
+  surfaceThreshold: 0.012,
+  smoothing: 1,
+  connectivity: 1,
+  solidMeshOptions: ASTEROID_TERRAIN_MESH
+} satisfies LiquidMeshOptions;
 
 export const rockColor = [0.25, 0.32, 0.4, 1] as const;
 export const mineralColor = [0.85, 0.3, 0.08, 1] as const;

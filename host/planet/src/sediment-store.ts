@@ -4,11 +4,15 @@ import { VoxelWorld } from './world';
 interface Chunk {
   readonly coord: VoxelCoord;
   readonly fields: Map<number, Float64Array>;
+  readonly occupied: Set<number>;
+  readonly counts: Map<number, number>;
   readonly release: () => void;
 }
 type Staged = {
   coord: VoxelCoord;
   fields: Map<number, Float64Array>;
+  occupied: Set<number>;
+  counts: Map<number, number>;
   original?: Chunk;
   release?: () => void;
 };
@@ -33,6 +37,9 @@ export class SedimentStore {
   find(coord: VoxelCoord): ReadonlyMap<number, Float64Array> | undefined {
     return this.chunks.get(key(coord))?.fields;
   }
+  occupied(coord: VoxelCoord): ReadonlySet<number> | undefined {
+    return this.chunks.get(key(coord))?.occupied;
+  }
   begin(): SedimentTransaction {
     return new SedimentTransaction(this);
   }
@@ -42,27 +49,45 @@ export class SedimentStore {
       return {
         coord: original.coord,
         original,
-        fields: new Map([...original.fields].map(([id, values]) => [id, values.slice()]))
+        fields: new Map([...original.fields].map(([id, values]) => [id, values.slice()])),
+        occupied: new Set(original.occupied),
+        counts: new Map(original.counts)
       };
     return {
       coord: [...coord] as VoxelCoord,
       fields: new Map(),
+      occupied: new Set(),
+      counts: new Map(),
       release: this.world.retainChunk(coord)
     };
   }
   publish(staged: Staged): void {
     const id = key(staged.coord);
-    for (const [material, values] of staged.fields)
-      if (!values.some((v) => v !== 0)) staged.fields.delete(material);
+    for (const material of staged.fields.keys())
+      if (!staged.counts.get(material)) {
+        staged.fields.delete(material);
+        staged.counts.delete(material);
+      }
     if (!staged.fields.size) {
       if (staged.original) {
         this.chunks.delete(id);
         staged.original.release();
       } else staged.release!();
     } else if (staged.original) {
-      this.chunks.set(id, { ...staged.original, fields: staged.fields });
+      this.chunks.set(id, {
+        ...staged.original,
+        fields: staged.fields,
+        occupied: staged.occupied,
+        counts: staged.counts
+      });
     } else {
-      this.chunks.set(id, { coord: staged.coord, fields: staged.fields, release: staged.release! });
+      this.chunks.set(id, {
+        coord: staged.coord,
+        fields: staged.fields,
+        occupied: staged.occupied,
+        counts: staged.counts,
+        release: staged.release!
+      });
     }
   }
   totals(): Map<number, number> {
@@ -108,6 +133,9 @@ export class SedimentTransaction {
   fields(coord: VoxelCoord): ReadonlyMap<number, Float64Array> | undefined {
     return this.staged.get(key(coord))?.fields ?? this.store.find(coord);
   }
+  occupied(coord: VoxelCoord): ReadonlySet<number> | undefined {
+    return this.staged.get(key(coord))?.occupied ?? this.store.occupied(coord);
+  }
   add(coord: VoxelCoord, index: number, material: number, amount: number): void {
     if (!Number.isFinite(amount) || amount < 0) throw new Error('Invalid sediment amount');
     if (!amount) return;
@@ -122,7 +150,9 @@ export class SedimentTransaction {
     const next = field[index]! + amount;
     if (!Number.isFinite(next) || next > this.store.maxPerCell || next === field[index])
       throw new Error('Sediment capacity or precision exceeded');
+    if (!field[index]) chunk.counts.set(material, (chunk.counts.get(material) ?? 0) + 1);
     field[index] = next;
+    chunk.occupied.add(index);
   }
   remove(coord: VoxelCoord, index: number, material: number, amount: number): void {
     if (!Number.isFinite(amount) || amount < 0) throw new Error('Invalid sediment amount');
@@ -133,6 +163,10 @@ export class SedimentTransaction {
     const next = field[index]! - amount;
     if (next === field[index]) throw new Error('Sediment precision exceeded');
     field[index] = next;
+    if (next === 0) {
+      chunk.counts.set(material, chunk.counts.get(material)! - 1);
+      if (![...chunk.fields.values()].some((values) => values[index])) chunk.occupied.delete(index);
+    }
   }
   commit(): void {
     if (this.done) throw new Error('Sediment transaction already closed');
@@ -147,17 +181,15 @@ export class SedimentTransaction {
 }
 
 /** Snapshot cells with any staged or existing component inventory. */
-export function occupiedComponentMask(
+export function occupiedComponentIndices(
   transaction: SedimentTransaction,
   regions: readonly VoxelCoord[],
   count: number
-): Uint8Array {
-  const mask = new Uint8Array(regions.length * count);
+): number[] {
+  const result: number[] = [];
   for (let r = 0; r < regions.length; r++) {
-    const fields = transaction.fields(regions[r]!);
-    if (!fields) continue;
-    for (const values of fields.values())
-      for (let i = 0; i < count; i++) if (values[i]) mask[r * count + i] = 1;
+    const occupied = transaction.occupied(regions[r]!);
+    if (occupied) for (const i of occupied) result.push(r * count + i);
   }
-  return mask;
+  return result.sort((a, b) => a - b);
 }
