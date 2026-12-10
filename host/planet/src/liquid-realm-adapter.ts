@@ -1,9 +1,8 @@
 import type { Model3DComponent, Realm3D } from '@galfus/engine';
 import { LIQUID_FLOW_EFFECT } from './liquid-effect';
-import { FILM_COLUMN_REACH } from './liquid-film-columns';
+import { liquidMeshReach, meshNeighbors } from './mesh-dependencies';
 import {
   buildLiquidMesh,
-  hasLiquidGravity,
   type LiquidFlowMode,
   type LiquidMeshOptions,
   type LiquidSurfaceSource,
@@ -130,9 +129,6 @@ export class LiquidRealmAdapter {
   private enqueue(id: string): void {
     if (!this.pending.has(id)) this.pending.set(id, undefined);
   }
-  private usesSupport(): boolean {
-    return this.surfaceSupport && hasLiquidGravity(this.liquid.gravity);
-  }
   addRegion(coord: VoxelCoord): void {
     this.check();
     const id = key(coord),
@@ -156,10 +152,7 @@ export class LiquidRealmAdapter {
     const size = this.liquid.world.chunkSize;
     // Only density samples inside emitted cells can create geometry. The wider
     // halo used for normals is still included in dependencySignature().
-    const reach = Math.max(
-      this.usesSupport() ? 2 : 0,
-      (this.smoothing ? 1 : 0) + (this.connectivity ? 1 : 0)
-    );
+    const reach = liquidMeshReach(this, this.liquid.gravity).dry;
     const min: VoxelCoord = [
       coord[0] * size - reach,
       coord[1] * size - reach,
@@ -179,30 +172,14 @@ export class LiquidRealmAdapter {
     const size = this.liquid.world.chunkSize;
     // For small chunks a global invalidation is cheaper than enumerating
     // the potentially thousands of neighbours a contact column can read.
-    const usesSupport = this.usesSupport();
-    if (usesSupport && size < 4) return null;
-    const reach =
-      1 +
-      (this.smoothing ? 1 : 0) +
-      (this.connectivity ? 1 : 0) +
-      (usesSupport
-        ? 3 +
-          FILM_COLUMN_REACH +
-          Number(!!this.solidMeshOptions.smoothing) +
-          Number(!!this.solidMeshOptions.connectivity)
-        : 0);
-    const min = Math.floor(-reach / size),
-      max = Math.floor((size + reach) / size);
+    const reach = liquidMeshReach(this, this.liquid.gravity).full;
+    if (size < 4 && reach > 4) return null;
     const versions: number[] = [];
-    for (let z = min; z <= max; z++)
-      for (let y = min; y <= max; y++)
-        for (let x = min; x <= max; x++) {
-          const neighbor: VoxelCoord = [coord[0] + x, coord[1] + y, coord[2] + z];
-          versions.push(
-            getRevision.call(this.liquid, neighbor),
-            this.liquid.world.solidRevision(neighbor)
-          );
-        }
+    for (const neighbor of meshNeighbors(coord, size, reach))
+      versions.push(
+        getRevision.call(this.liquid, neighbor),
+        this.liquid.world.solidRevision(neighbor)
+      );
     return versions.join(',');
   }
   setOrigin(origin: VoxelCoord): void {

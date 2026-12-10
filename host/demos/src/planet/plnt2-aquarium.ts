@@ -1,14 +1,9 @@
 import { isKey, type Model3DComponent, utils3D } from '@galfus/engine';
-import { LiquidRealmAdapter, PlanetRealmAdapter } from '@galfus/planet';
+import { attachDemoPlanet, requestDemoAction } from './demo-planet';
 import { runDemoLoop } from '../common/loop';
 import { createDemoSession, type HostDemoOptions } from '../common/options';
 import { createAsteroidOrbit } from './asteroid-orbit';
-import {
-  AQUARIUM_LIQUID_MESH,
-  AQUARIUM_REGIONS,
-  AQUARIUM_TERRAIN_MESH,
-  createAquariumWorld
-} from './aquarium-world';
+import { AQUARIUM_LIQUID_MESH, AQUARIUM_REGIONS, AQUARIUM_TERRAIN_MESH } from './aquarium-world';
 
 const terrainColor = (id: number): readonly [number, number, number, number] =>
   id === 3 ? [0.78, 0.63, 0.37, 1] : id === 2 ? [0.43, 0.27, 0.15, 1] : [0.35, 0.43, 0.48, 1];
@@ -19,7 +14,6 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
     'Galfus PLNT-2 | Right drag: orbit  Wheel: zoom  G: chunks  E: excavate  W: water  P: pause',
     options
   );
-  const scene = createAquariumWorld();
   try {
     const realm = runtime.createRealm3D();
     const camera = realm.createCamera(
@@ -40,28 +34,28 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
       side: 'double',
       roughness: 0.9
     }).materialId;
-    const terrain = new PlanetRealmAdapter(
-      scene.world,
+    const planet = await attachDemoPlanet(
+      runtime,
       realm,
-      materialId,
-      terrainColor,
-      [0, 0, 0],
-      undefined,
-      AQUARIUM_TERRAIN_MESH
+      'plnt2',
+      {
+        solid: {
+          materialId,
+          colliders: true,
+          mesh: AQUARIUM_TERRAIN_MESH,
+          colors: { 1: terrainColor(1), 2: terrainColor(2), 3: terrainColor(3) }
+        },
+        primary: {
+          color: [0.05, 0.38, 0.9, 1],
+          mesh: AQUARIUM_LIQUID_MESH,
+          frequency: 1.5,
+          contrast: 0.08
+        }
+      },
+      AQUARIUM_REGIONS,
+      headless
     );
-    const water = new LiquidRealmAdapter(scene.liquid, realm, {
-      color: [0.05, 0.38, 0.9, 1],
-      ...AQUARIUM_LIQUID_MESH,
-      frequency: 1.5,
-      contrast: 0.08
-    });
     try {
-      for (const region of AQUARIUM_REGIONS) {
-        terrain.addRegion(region);
-        water.addRegion(region);
-      }
-      terrain.sync();
-      water.sync(performance.now() / 1000);
       runtime.multiverse.createInvocation({
         realmId: realm.realmId,
         targetId,
@@ -69,9 +63,7 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
         clearColor: [0.012, 0.018, 0.035, 1]
       });
       let paused = false,
-        showChunks = false,
-        elapsed = 0,
-        lastWaterUpdate = 0;
+        showChunks = false;
       const orbit = createAsteroidOrbit(windowId);
       const cameraModel = realm.world.getComponent<Model3DComponent>(camera.entityId, 'Model3D')!;
       runtime.on('pointer', (event) => orbit.pointer(event));
@@ -81,17 +73,15 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
       });
       runtime.on('keyboard', (event) => {
         if (event.type !== 'input' || event.state !== 'pressed' || event.repeat) return;
-        if (isKey(event, 'e')) {
-          console.log(`[plnt2] excavated ${scene.excavate()} cells`);
-          terrain.sync();
-        } else if (isKey(event, 'w'))
-          console.log(`[plnt2] added ${scene.addWater().toFixed(2)} water`);
-        else if (isKey(event, 'p')) paused = !paused;
+        if (isKey(event, 'e')) requestDemoAction(planet, 'excavate', 'plnt2');
+        else if (isKey(event, 'w')) requestDemoAction(planet, 'addWater', 'plnt2');
+        else if (isKey(event, 'p'))
+          void planet.request({ kind: 'pause', paused: (paused = !paused) }).catch(console.error);
         else if (isKey(event, 'g')) showChunks = !showChunks;
       });
-      runtime.on('tick', ({ dt }) => {
+      runtime.on('tick', () => {
         if (showChunks) {
-          const size = scene.world.chunkSize * scene.world.cellSize;
+          const size = planet.world.chunkSize * planet.world.cellSize;
           for (const [x, y, z] of AQUARIUM_REGIONS)
             realm.drawAabb(
               x * size,
@@ -109,37 +99,19 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
         const [x, y, z] = orbit.position;
         cameraModel.setPosition(x * 1.3, y * 1.3, z * 1.3);
         realm.setCameraLookAt(camera, { target, up: [0, 1, 0] });
-        if (!paused) {
-          elapsed += dt;
-          if (elapsed >= 0.1) {
-            elapsed = 0;
-            scene.feedInlet();
-            scene.step();
-          }
-        }
-        const now = performance.now() / 1000;
-        if (now - lastWaterUpdate >= 0.2) {
-          // Publish adjacent chunks from the same simulation state.
-          water.sync(now);
-          lastWaterUpdate = now;
-        }
       });
       if (headless) {
-        scene.step();
-        if (!scene.excavate()) throw new Error('Aquarium excavation failed');
-        terrain.sync();
-        water.sync(performance.now() / 1000);
+        const removed = await planet.request({ kind: 'action', name: 'excavate' });
+        if (!removed) throw new Error('Demo excavation failed');
       }
       console.log(
         '[plnt2] Right drag: orbit | Wheel: zoom | G: chunk bounds | E: excavate | W: add water | P: pause | Esc: exit'
       );
       await runDemoLoop(runtime, { windowId, maxFrames, exitKeys: ['escape', 'q'] });
     } finally {
-      water.dispose();
-      terrain.dispose();
+      await planet.dispose();
     }
   } finally {
-    scene.dispose();
     runtime.dispose();
   }
 }

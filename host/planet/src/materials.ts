@@ -58,6 +58,10 @@ export class MaterialRegistry {
     this.hasSedimentDynamics = this.hasErosion || this.hasSettling || this.hasGranular;
   }
 
+  definitions(): readonly MaterialDefinition[] {
+    return [...this.materials.values()];
+  }
+
   get(id: number): MaterialDefinition {
     const material = this.materials.get(id);
     if (!material) throw new Error(`Unknown material ${id}`);

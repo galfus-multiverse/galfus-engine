@@ -1,15 +1,10 @@
 import { isKey, type Model3DComponent, utils3D } from '@galfus/engine';
-import { LiquidRealmAdapter, PlanetRealmAdapter } from '@galfus/planet';
+import { attachDemoPlanet, requestDemoAction } from './demo-planet';
 import { runDemoLoop } from '../common/loop';
 import { createDemoSession, type HostDemoOptions } from '../common/options';
-import { ASTEROID_REGIONS, createAsteroidWorld } from './asteroid-world';
+import { ASTEROID_REGIONS } from './asteroid-world';
 import { createAsteroidOrbit } from './asteroid-orbit';
-import {
-  ASTEROID_LIQUID_MESH,
-  ASTEROID_TERRAIN_MESH,
-  asteroidColor,
-  facetedAsteroidMesh
-} from './asteroid-visuals';
+import { ASTEROID_LIQUID_MESH, ASTEROID_TERRAIN_MESH, asteroidColor } from './asteroid-visuals';
 
 /** Small interactive voxel asteroid, driven entirely by the host planet package. */
 export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void> {
@@ -17,7 +12,6 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
     'Galfus PLNT-1 | Right drag: orbit  Wheel: zoom  G: chunks  E: excavate  W: water  P: pause',
     options
   );
-  const scene = createAsteroidWorld();
   try {
     const realm = runtime.createRealm3D();
     const camera = realm.createCamera(
@@ -37,29 +31,29 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
       side: 'double',
       roughness: 0.9
     }).materialId;
-    const terrain = new PlanetRealmAdapter(
-      scene.world,
+    const planet = await attachDemoPlanet(
+      runtime,
       realm,
-      materialId,
-      asteroidColor,
-      [0, 0, 0],
-      facetedAsteroidMesh,
-      ASTEROID_TERRAIN_MESH
+      'plnt1',
+      {
+        solid: {
+          materialId,
+          colliders: true,
+          mesh: ASTEROID_TERRAIN_MESH,
+          colors: { 1: asteroidColor(1), 2: asteroidColor(2) },
+          flatShading: true
+        },
+        primary: {
+          color: [0.04, 0.35, 0.9, 1],
+          mesh: ASTEROID_LIQUID_MESH,
+          frequency: 1.5,
+          contrast: 0
+        }
+      },
+      ASTEROID_REGIONS,
+      headless
     );
-    const water = new LiquidRealmAdapter(scene.liquid, realm, {
-      color: [0.04, 0.35, 0.9, 1],
-      ...ASTEROID_LIQUID_MESH,
-      frequency: 1.4,
-      contrast: 0,
-      minIntervalSeconds: 0.2
-    });
     try {
-      for (const region of ASTEROID_REGIONS) {
-        terrain.addRegion(region);
-        water.addRegion(region);
-      }
-      terrain.sync();
-      water.sync(performance.now() / 1000);
       runtime.multiverse.createInvocation({
         realmId: realm.realmId,
         targetId,
@@ -68,14 +62,8 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
       });
 
       let paused = false,
-        showChunks = true,
-        elapsed = 0;
+        showChunks = true;
       const orbit = createAsteroidOrbit(windowId);
-      // The density filter reads beyond the default dirty halo, so rebuild all regions after edits.
-      const syncTerrain = () => {
-        for (const region of ASTEROID_REGIONS) terrain.addRegion(region);
-        terrain.sync();
-      };
       const cameraModel = realm.world.getComponent<Model3DComponent>(camera.entityId, 'Model3D')!;
       runtime.on('pointer', (event) => orbit.pointer(event));
       runtime.on('window', (event) => {
@@ -84,17 +72,15 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
       });
       runtime.on('keyboard', (event) => {
         if (event.type !== 'input' || event.state !== 'pressed' || event.repeat) return;
-        if (isKey(event, 'e')) {
-          console.log(`[plnt1] excavated ${scene.excavate()} cells`);
-          syncTerrain();
-        } else if (isKey(event, 'w'))
-          console.log(`[plnt1] added ${scene.addWater().toFixed(2)} water`);
-        else if (isKey(event, 'p')) paused = !paused;
+        if (isKey(event, 'e')) requestDemoAction(planet, 'excavate', 'plnt1');
+        else if (isKey(event, 'w')) requestDemoAction(planet, 'addWater', 'plnt1');
+        else if (isKey(event, 'p'))
+          void planet.request({ kind: 'pause', paused: (paused = !paused) }).catch(console.error);
         else if (isKey(event, 'g')) showChunks = !showChunks;
       });
-      runtime.on('tick', ({ dt }) => {
+      runtime.on('tick', () => {
         if (showChunks) {
-          const size = scene.world.chunkSize * scene.world.cellSize;
+          const size = planet.world.chunkSize * planet.world.cellSize;
           for (const [x, y, z] of ASTEROID_REGIONS)
             realm.drawAabb(
               x * size,
@@ -111,32 +97,19 @@ export async function runDemoPlnt1(options: HostDemoOptions = {}): Promise<void>
         }
         cameraModel.setPosition(...orbit.position);
         realm.setCameraLookAt(camera, { target: [0, 0, 0], up: [0, 1, 0] });
-        if (!paused) {
-          elapsed += dt;
-          if (elapsed >= 0.1) {
-            elapsed = 0;
-            scene.step();
-          }
-        }
-        // Finish pending visual updates even while the simulation is paused.
-        water.sync(performance.now() / 1000, 1);
       });
       if (headless) {
-        scene.step();
-        if (!scene.excavate()) throw new Error('Asteroid excavation did not remove any cells');
-        syncTerrain();
-        water.sync(performance.now() / 1000);
+        const removed = await planet.request({ kind: 'action', name: 'excavate' });
+        if (!removed) throw new Error('Demo excavation failed');
       }
       console.log(
         '[plnt1] Right drag: orbit | Wheel: zoom | G: chunk bounds | E: excavate | W: add water | P: pause | Esc: exit'
       );
       await runDemoLoop(runtime, { windowId, maxFrames, exitKeys: ['escape', 'q'] });
     } finally {
-      water.dispose();
-      terrain.dispose();
+      await planet.dispose();
     }
   } finally {
-    scene.dispose();
     runtime.dispose();
   }
 }

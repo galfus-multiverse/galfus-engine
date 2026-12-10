@@ -3,6 +3,7 @@ import {
   DEFAULT_MESH_CONNECTIVITY,
   type PlanetMesh,
   type PlanetMeshOptions,
+  type PlanetMeshWorld,
   type ScalarSample
 } from './mesh';
 import type { LiquidCell, LiquidGravity } from './liquid-types';
@@ -37,8 +38,8 @@ export interface LiquidMeshOptions {
   readonly solidMeshOptions?: PlanetMeshOptions;
 }
 /** A renderable liquid volume with a world-space per-cell flow. */
-export interface LiquidSurfaceSource {
-  readonly world: VoxelWorld;
+export interface LiquidSurfaceSource<W extends PlanetMeshWorld = VoxelWorld> {
+  readonly world: W;
   readonly maxFlow: number;
   readonly gravity?: LiquidGravity;
   getCell(position: VoxelCoord): LiquidCell;
@@ -46,6 +47,11 @@ export interface LiquidSurfaceSource {
   hasFreeLiquidInBox?(min: VoxelCoord, max: VoxelCoord, minimumAmount: number): boolean;
   /** Optional conservative revision for free liquid and flow in a chunk. */
   freeSurfaceRevision?(coord: VoxelCoord): number;
+  /** @internal Find the bounds and largest amount of any liquid in an inclusive box. */
+  scanFreeLiquid?(
+    min: VoxelCoord,
+    max: VoxelCoord
+  ): { min: VoxelCoord; max: VoxelCoord; maxAmount: number } | undefined;
 }
 
 export function resolveLiquidMeshOptions(options: LiquidMeshOptions) {
@@ -93,7 +99,7 @@ export function hasLiquidGravity(gravity: LiquidGravity | undefined): gravity is
 
 /** Extract one liquid boundary and project flow onto its final normals. */
 export function buildLiquidMesh(
-  liquid: LiquidSurfaceSource,
+  liquid: LiquidSurfaceSource<PlanetMeshWorld>,
   coord: VoxelCoord,
   options: LiquidMeshOptions = {}
 ): LiquidMesh {
@@ -111,20 +117,67 @@ export function buildLiquidMesh(
     size = world.chunkSize;
   const gravity = liquid.gravity;
   const useSupport = surfaceSupport && hasLiquidGravity(gravity);
+  const bulkIso = Math.max(0.36, threshold);
+  const joinRadius = 0.12 * smoothing;
+  const mergeVolume = (thin: number, bulk: number): number => {
+    const volume = threshold + bulk - bulkIso;
+    const overlap = joinRadius - Math.abs(volume - thin);
+    return Math.max(volume, thin) + (overlap > 0 ? overlap ** 2 / (4 * joinRadius) : 0);
+  };
+  // Trilinear interpolation reaches half a cell past the discrete filters.
+  // The support layer may also use a contact one cell away on any axis.
+  const pad = Math.max(useSupport ? 2 : 0, 1 + 2 * (Number(!!smoothing) + Number(!!connectivity)));
+  const scanMargin = (pad + 1) >> 1;
+  const [chunkX, chunkY, chunkZ] = [coord[0] * size, coord[1] * size, coord[2] * size];
+  const high = size + scanMargin;
+  const wet = liquid.scanFreeLiquid?.(
+    [chunkX - scanMargin, chunkY - scanMargin, chunkZ - scanMargin],
+    [chunkX + high, chunkY + high, chunkZ + high]
+  );
+  // Without a contact, the supported field can round the union by at most
+  // one quarter of its blend radius. This test cannot skip a crossing.
+  if (
+    liquid.scanFreeLiquid &&
+    (!wet || wet.maxAmount < threshold - (useSupport ? joinRadius / 4 : 0))
+  ) {
+    const empty = new Float32Array();
+    return {
+      positions: empty,
+      normals: empty,
+      colors: empty,
+      indices: new Uint32Array(),
+      uvs: empty,
+      uv1: empty,
+      revision: world.revision
+    };
+  }
+  const lowerBound = (cell: number, chunk: number) => Math.max(-1, (cell - chunk) * 2 - pad);
+  const upperBound = (cell: number, chunk: number) =>
+    Math.min(size * 2 + 1, (cell - chunk) * 2 + pad);
+  const bounds = wet && {
+    min: [
+      lowerBound(wet.min[0], chunkX),
+      lowerBound(wet.min[1], chunkY),
+      lowerBound(wet.min[2], chunkZ)
+    ] as const,
+    max: [
+      upperBound(wet.max[0], chunkX),
+      upperBound(wet.max[1], chunkY),
+      upperBound(wet.max[2], chunkZ)
+    ] as const,
+    outsideValue: useSupport ? mergeVolume(0, 0) : 0
+  };
   // Cache the fixed input snapshot once: density filtering and each surface vertex
   // otherwise perform repeated coordinate validation and chunk lookups.
   const margin =
     (connectivity ? 3 : 2) +
     (useSupport ? 3 + Number(!!solidOptions.smoothing) + Number(!!solidOptions.connectivity) : 0);
   const side = size + 2 * margin + 1;
-  const origin = coord.map((n) => n * size - margin);
+  const ox = chunkX - margin,
+    oy = chunkY - margin,
+    oz = chunkZ - margin;
   const inHalo = (x: number, y: number, z: number) =>
-    x >= origin[0]! &&
-    y >= origin[1]! &&
-    z >= origin[2]! &&
-    x - origin[0]! < side &&
-    y - origin[1]! < side &&
-    z - origin[2]! < side;
+    x >= ox && y >= oy && z >= oz && x - ox < side && y - oy < side && z - oz < side;
   const distant = new Map<string, LiquidCell>();
   const distantCell = (position: VoxelCoord): LiquidCell => {
     const key = position.join(',');
@@ -136,13 +189,8 @@ export function buildLiquidMesh(
     return cell;
   };
   let values: Float64Array | undefined, loaded: Uint8Array | undefined;
-  const sample = (x: number, y: number, z: number): number => {
-    const lx = x - coord[0] * size + margin,
-      ly = y - coord[1] * size + margin,
-      lz = z - coord[2] * size + margin;
-    if (lx < 0 || ly < 0 || lz < 0 || lx >= side || ly >= side || lz >= side)
-      throw new RangeError('Liquid mesh sample exceeds its halo');
-    const index = lx + side * (ly + side * lz);
+  const localSample = (x: number, y: number, z: number): number => {
+    const index = x - ox + side * (y - oy + side * (z - oz));
     if (!values || !loaded) {
       values = new Float64Array(side ** 3 * 4);
       loaded = new Uint8Array(side ** 3);
@@ -158,9 +206,13 @@ export function buildLiquidMesh(
     }
     return index * 4;
   };
+  const sample = (x: number, y: number, z: number): number => {
+    if (!inHalo(x, y, z)) throw new RangeError('Liquid mesh sample exceeds its halo');
+    return localSample(x, y, z);
+  };
   const amountAt = (x: number, y: number, z: number) => {
     if (!inHalo(x, y, z)) return distantCell([x, y, z]).amount;
-    const index = sample(x, y, z);
+    const index = localSample(x, y, z);
     return values![index]!;
   };
   const support = useSupport
@@ -178,10 +230,17 @@ export function buildLiquidMesh(
         support.coversCell
       )
     : undefined;
-  const fieldAmount = (position: VoxelCoord): number => {
-    const offset = sample(...position);
+  let attachment: Uint8Array | undefined;
+  const fieldAmount = (x: number, y: number, z: number): number => {
+    const offset = sample(x, y, z);
     const amount = values![offset]!;
-    return amount >= threshold && isAttached?.(position) ? 0 : amount;
+    if (!isAttached || amount < threshold) return amount;
+    // The smoothing taps repeatedly ask whether the same wet cell belongs
+    // to a film. Its answer is stable throughout a mesh build.
+    attachment ??= new Uint8Array(side ** 3);
+    const i = offset / 4;
+    const state = attachment[i] || (attachment[i] = isAttached([x, y, z]) ? 2 : 1);
+    return state === 2 ? 0 : amount;
   };
   const offsets: readonly VoxelCoord[] = [
     [-1, 0, 0],
@@ -194,8 +253,6 @@ export function buildLiquidMesh(
   const bulkCache = new Map<number, number>();
   // Dense liquid spans the vein. Smaller amounts at a contact are shaped
   // by the support field, which preserves thin wet paths.
-  const bulkIso = Math.max(0.36, threshold);
-  const joinRadius = 0.12 * smoothing;
   const bulkAmounts = new Map<number, number>();
   const bulkAmount = (x: number, y: number, z: number) => {
     const index = sample(x, y, z);
@@ -261,10 +318,7 @@ export function buildLiquidMesh(
         // Both values are signed relative to the same iso. Union them on
         // the sampling grid. Round the join between the two fields over a
         // small interval where it reaches the surface.
-        const volume = threshold + bulk - bulkIso;
-        const overlap = joinRadius - Math.abs(volume - thin.value);
-        const value =
-          Math.max(volume, thin.value) + (overlap > 0 ? overlap ** 2 / (4 * joinRadius) : 0);
+        const value = mergeVolume(thin.value, bulk);
         return value === thin.value ? thin : { value, materialId: 1 };
       }
     : undefined;
@@ -275,10 +329,10 @@ export function buildLiquidMesh(
       // Solid barriers are meaningful for smoothing or gap bridging.
       if ((smoothing || connectivity || support) && blocksCell(x, y, z))
         return { value: 0, materialId: 0, blocked: true };
-      const amount = fieldAmount([x, y, z]);
+      const amount = fieldAmount(x, y, z);
       if (!smoothing) return { value: amount, materialId: amount > 0 ? 1 : 0 };
       let total = amount * 4;
-      for (const [dx, dy, dz] of offsets) total += fieldAmount([x + dx, y + dy, z + dz]);
+      for (const [dx, dy, dz] of offsets) total += fieldAmount(x + dx, y + dy, z + dz);
       const value = amount * (1 - smoothing) + (total / 10) * smoothing;
       return { value, materialId: value > 0 ? 1 : 0 };
     },
@@ -286,7 +340,8 @@ export function buildLiquidMesh(
     undefined,
     connectivity,
     volumeField,
-    support?.surfaceClearance
+    support?.surfaceClearance,
+    bounds
   );
   if (simplifyTolerance && mesh.indices.length)
     mesh = simplifyLiquidMesh(

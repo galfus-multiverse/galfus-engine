@@ -1,7 +1,6 @@
 import type { LiquidGravity } from './liquid-types';
-import type { PlanetMeshOptions, ScalarSample } from './mesh';
+import type { PlanetMeshOptions, PlanetMeshWorld, ScalarSample } from './mesh';
 import type { VoxelCoord } from './types';
-import type { VoxelWorld } from './world';
 
 export type LiquidContact = {
   x: number;
@@ -17,7 +16,7 @@ export type LiquidContact = {
 
 /** Prepare a shallow, terrain-supported liquid field for the shared scalar mesher. */
 export function createLiquidSupport(
-  world: VoxelWorld,
+  world: PlanetMeshWorld,
   gravity: LiquidGravity,
   threshold: number,
   coord: VoxelCoord,
@@ -41,12 +40,13 @@ export function createLiquidSupport(
     oy = coord[1] * world.chunkSize - margin,
     oz = coord[2] * world.chunkSize - margin;
   const index = (x: number, y: number, z: number) => x - ox + side * (y - oy + side * (z - oz));
+  const inHalo = (x: number, y: number, z: number) =>
+    x >= ox && y >= oy && z >= oz && x < ox + side && y < oy + side && z < oz + side;
   const supports: (LiquidContact | null | undefined)[] = new Array(side ** 3);
   const distantSupports = new Map<string, LiquidContact | null>();
   const solids = new Uint16Array(side ** 3);
   const rawSolidAt = (x: number, y: number, z: number): number => {
-    if (x < ox || y < oy || z < oz || x >= ox + side || y >= oy + side || z >= oz + side)
-      return world.sampleCell([x, y, z]).occupancy / 255;
+    if (!inHalo(x, y, z)) return world.sampleCell([x, y, z]).occupancy / 255;
     const i = index(x, y, z);
     let value = solids[i]!;
     if (!value) {
@@ -55,14 +55,14 @@ export function createLiquidSupport(
     }
     return (value - 1) / 255;
   };
-  const smoothed = new Map<string, number>();
-  const filtered = new Map<string, number>();
   const { smoothing, connectivity } = solidOptions;
+  const smoothed = smoothing ? new Float64Array(side ** 3).fill(NaN) : undefined;
+  const filtered = connectivity ? new Float64Array(side ** 3).fill(NaN) : undefined;
   const smoothAt = (x: number, y: number, z: number): number => {
-    if (!smoothing) return rawSolidAt(x, y, z);
-    const key = `${x},${y},${z}`;
-    const cached = smoothed.get(key);
-    if (cached !== undefined) return cached;
+    if (!smoothed) return rawSolidAt(x, y, z);
+    const i = inHalo(x, y, z) ? index(x, y, z) : -1;
+    const cached = smoothed[i]!;
+    if (i >= 0 && !Number.isNaN(cached)) return cached;
     const value = rawSolidAt(x, y, z);
     const neighbors =
       rawSolidAt(x - 1, y, z) +
@@ -72,27 +72,26 @@ export function createLiquidSupport(
       rawSolidAt(x, y, z - 1) +
       rawSolidAt(x, y, z + 1);
     const result = value * (1 - smoothing) + ((value * 4 + neighbors) / 10) * smoothing;
-    smoothed.set(key, result);
+    if (i >= 0) smoothed[i] = result;
     return result;
   };
   const solidAt = (x: number, y: number, z: number): number => {
+    if (!filtered) return smoothAt(x, y, z);
+    const i = inHalo(x, y, z) ? index(x, y, z) : -1;
+    const cached = filtered[i]!;
+    if (i >= 0 && !Number.isNaN(cached)) return cached;
     const value = smoothAt(x, y, z);
-    if (!connectivity || value >= 0.5) return value;
-    const key = `${x},${y},${z}`;
-    const cached = filtered.get(key);
-    if (cached !== undefined) return cached;
-    let best = value;
-    for (const [dx, dy, dz] of [
-      [1, 0, 0],
-      [0, 1, 0],
-      [0, 0, 1]
-    ] as const)
-      best = Math.max(
-        best,
-        Math.min(smoothAt(x - dx, y - dy, z - dz), smoothAt(x + dx, y + dy, z + dz))
+    let result = value;
+    if (value < 0.5) {
+      const best = Math.max(
+        value,
+        Math.min(smoothAt(x - 1, y, z), smoothAt(x + 1, y, z)),
+        Math.min(smoothAt(x, y - 1, z), smoothAt(x, y + 1, z)),
+        Math.min(smoothAt(x, y, z - 1), smoothAt(x, y, z + 1))
       );
-    const result = value + (best - value) * connectivity;
-    filtered.set(key, result);
+      result += (best - value) * connectivity;
+    }
+    if (i >= 0) filtered[i] = result;
     return result;
   };
   const solidDensity = (x: number, y: number, z: number): number => {
@@ -123,7 +122,7 @@ export function createLiquidSupport(
   };
   const supportAt = (x: number, y: number, z: number): LiquidContact | null => {
     const i = index(x, y, z),
-      near = x >= ox && y >= oy && z >= oz && x < ox + side && y < oy + side && z < oz + side,
+      near = inHalo(x, y, z),
       distantKey = near ? '' : `${x},${y},${z}`,
       cached = near ? supports[i] : distantSupports.get(distantKey);
     if (cached !== undefined) return cached;
@@ -213,17 +212,14 @@ export function createLiquidSupport(
     heights = new Float64Array(12),
     volumes = new Float64Array(12);
   const terrainClearance = (position: VoxelCoord) => 0.5 - solidDensity(...position);
-  const filmContacts = new Map<string, LiquidContact | null>();
+  const filmContacts: (LiquidContact | null | undefined)[] = new Array(side ** 3);
+  const distantFilmContacts = new Map<string, LiquidContact | null>();
   const normals = new Map<LiquidContact, VoxelCoord>();
-  const filmContact = (position: VoxelCoord): LiquidContact | null => {
-    const support = supportAt(...position);
-    if (support) return support;
-    const amount = amountAt(...position);
+  const findFilmContact = (x: number, y: number, z: number): LiquidContact | null => {
+    const amount = amountAt(x, y, z);
     if (amount < threshold) return null;
-    const key = position.join(',');
-    const cached = filmContacts.get(key);
-    if (cached !== undefined) return cached;
-    const [x, y, z] = position;
+    const support = supportAt(x, y, z);
+    if (support) return support;
     const here = solidAt(x, y, z);
     let contact: LiquidContact | null = null;
     const connected =
@@ -234,7 +230,7 @@ export function createLiquidSupport(
       amountAt(x, y, z - 1) >= threshold ||
       amountAt(x, y, z + 1) >= threshold;
     if (here < 0.5 && connected) {
-      const normal = solidNormalAt(position, [0, 0, 0]);
+      const normal = solidNormalAt([x, y, z], [0, 0, 0]);
       let best = -Infinity;
       for (let axis = 0; axis < 3; axis++)
         for (const up of [-1, 1]) {
@@ -246,11 +242,27 @@ export function createLiquidSupport(
           const alignment = normal[axis]! * up;
           if (density <= 0.5 || alignment <= best) continue;
           best = alignment;
-          const floor = position[axis]! - (up * (0.5 - here)) / (density - here);
+          const center = axis === 0 ? x : axis === 1 ? y : z;
+          const floor = center - (up * (0.5 - here)) / (density - here);
           contact = { x, y, z, axis, up, floor, amount, wall: true };
         }
     }
-    filmContacts.set(key, contact);
+    return contact;
+  };
+  // Refined samples repeatedly query the same cells, including dry cells.
+  // Cache the complete contact result before reconstructing a new sample.
+  const localFilmContact = (i: number, x: number, y: number, z: number): LiquidContact | null => {
+    const cached = filmContacts[i];
+    if (cached !== undefined) return cached;
+    return (filmContacts[i] = findFilmContact(x, y, z));
+  };
+  const filmContact = (x: number, y: number, z: number): LiquidContact | null => {
+    if (inHalo(x, y, z)) return localFilmContact(index(x, y, z), x, y, z);
+    const key = `${x},${y},${z}`;
+    const cached = distantFilmContacts.get(key);
+    if (cached !== undefined) return cached;
+    const contact = findFilmContact(x, y, z);
+    distantFilmContacts.set(key, contact);
     return contact;
   };
   const addLayer = (group: number, weight: number, height: number, amount: number) => {
@@ -259,7 +271,7 @@ export function createLiquidSupport(
     volumes[group]! += weight * Math.min(1, amount);
   };
   return {
-    contactAt: filmContact,
+    contactAt: ([x, y, z]) => filmContact(x, y, z),
     blocksCell: (x, y, z) => rawSolidAt(x, y, z) === 1,
     coversCell: (position) => solidAt(...position) >= 0.5,
     contactNormal(contact) {
@@ -296,18 +308,23 @@ export function createLiquidSupport(
         nearSupport = false,
         bridge = -Infinity;
       let contact: number | undefined;
-      weights.fill(0);
-      heights.fill(0);
-      volumes.fill(0);
       const minX = Number.isInteger(px) ? -1 : 0,
         minY = Number.isInteger(py) ? -1 : 0,
         minZ = Number.isInteger(pz) ? -1 : 0;
+      // The refined grid and these adjacent cells are inside the local halo.
+      const start = index(bx, by, bz);
       for (let dz = minZ; dz <= 1; dz++)
-        for (let dy = minY; dy <= 1; dy++)
+        for (let dy = minY; dy <= 1; dy++) {
+          const row = start + side * (dy + side * dz);
           for (let dx = minX; dx <= 1; dx++) {
-            const support = filmContact([bx + dx, by + dy, bz + dz]);
+            const support = localFilmContact(row + dx, bx + dx, by + dy, bz + dz);
             if (!support) continue;
-            nearSupport = true;
+            if (!nearSupport) {
+              nearSupport = true;
+              weights.fill(0);
+              heights.fill(0);
+              volumes.fill(0);
+            }
             const { axis, up, floor, amount } = support;
             const da = axis === 0 ? py - support.y : px - support.x;
             const db = axis === 2 ? py - support.y : pz - support.z;
@@ -358,6 +375,8 @@ export function createLiquidSupport(
             const group = (support.wall ? 6 : 0) + axis * 2 + (up > 0 ? 1 : 0);
             addLayer(group, weight, height, amount);
           }
+        }
+      if (!nearSupport) return original;
       // Bilinear interpolation yields one continuous height across supported
       // cells; the missing weight tapers the surface at the edge of a pool.
       let wall = -Infinity;
@@ -379,7 +398,7 @@ export function createLiquidSupport(
       // dominate the supported field artificially raises thin water at edges.
       let value =
         best === -Infinity
-          ? nearSupport && original.value <= 0
+          ? original.value <= 0
             ? threshold - 1
             : original.value
           : original.value >= threshold

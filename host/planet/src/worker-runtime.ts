@@ -18,7 +18,7 @@ import type {
   PlanetWorkerRuntimeOptions
 } from './worker-types';
 
-interface State {
+export interface PlanetWorkerState {
   world: VoxelWorld;
   liquid: LiquidSimulation;
   scheduler: PlanetScheduler;
@@ -32,7 +32,10 @@ function required<T>(value: T | undefined, name: string): T {
   if (!value) throw new Error(`${name} is not configured`);
   return value;
 }
-function initialize(config: PlanetWorkerConfig, options: PlanetWorkerRuntimeOptions): State {
+function initialize(
+  config: PlanetWorkerConfig,
+  options: PlanetWorkerRuntimeOptions
+): PlanetWorkerState {
   const materials = new MaterialRegistry(config.materials);
   const generator =
     config.generator.type === 'flat'
@@ -80,9 +83,13 @@ function initialize(config: PlanetWorkerConfig, options: PlanetWorkerRuntimeOpti
 
 /** Single-owner synchronous command processor; instantiate inside a dedicated worker. */
 export class PlanetWorkerRuntime {
-  private state?: State;
+  private state?: PlanetWorkerState;
   private closed = false;
   constructor(private readonly options: PlanetWorkerRuntimeOptions = {}) {}
+  /** @internal The authority publisher runs in the same worker as this state. */
+  get publicationState(): PlanetWorkerState {
+    return required(this.state, 'Worker');
+  }
   handle(request: PlanetWorkerRequest): {
     response: PlanetWorkerResponse;
     transfer: ArrayBuffer[];
@@ -138,7 +145,7 @@ export class PlanetWorkerRuntime {
     }
   }
   private execute(
-    state: State,
+    state: PlanetWorkerState,
     command: Exclude<PlanetWorkerCommand, { kind: 'init' }>,
     transfer: ArrayBuffer[]
   ): unknown {
@@ -330,7 +337,7 @@ export class PlanetWorkerRuntime {
     }
   }
   private step(
-    state: State,
+    state: PlanetWorkerState,
     command: Extract<PlanetWorkerCommand, { kind: 'step' }>
   ): { committed: boolean; blocked: boolean } {
     const simulation =

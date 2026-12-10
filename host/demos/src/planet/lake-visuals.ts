@@ -1,6 +1,6 @@
 import { type Realm3D, utils3D } from '@galfus/engine';
-import { type LiquidMeshOptions, LiquidRealmAdapter, PlanetRealmAdapter } from '@galfus/planet';
-import { type createLakeWorld, lakeTerrainHeight } from './lake-world';
+import type { LiquidMeshOptions } from '@galfus/planet';
+import { lakeTerrainHeight } from './lake-world';
 
 const TERRAIN_MESH = { smoothing: 0.45, connectivity: 0.1 };
 export const LAKE_LIQUID_MESH = {
@@ -71,7 +71,7 @@ function dressBanks(realm: Realm3D) {
     });
 }
 
-export function createLakeVisuals(realm: Realm3D, scene: ReturnType<typeof createLakeWorld>) {
+export function createLakeVisuals(realm: Realm3D) {
   const camera = realm.createCamera(
     { fovY: 44, near: 0.1, far: 80, cameraSlot: 1 },
     { position: [26 * LAKE_ORBIT_SCALE, 22 * LAKE_ORBIT_SCALE, 32 * LAKE_ORBIT_SCALE] }
@@ -85,21 +85,19 @@ export function createLakeVisuals(realm: Realm3D, scene: ReturnType<typeof creat
   );
   const materialId = realm.createMaterial({ baseColor: [1, 1, 1, 1], roughness: 0.96 }).materialId;
   dressBanks(realm);
-  const terrain = new PlanetRealmAdapter(
-    scene.world,
-    realm,
-    materialId,
-    terrainColor,
-    [0, 0, 0],
-    undefined,
-    TERRAIN_MESH
-  );
-  const water = new LiquidRealmAdapter(scene.liquid, realm, {
-    ...LAKE_LIQUID_MESH,
-    color: [0.047, 0.43, 0.53, 0.92],
-    frequency: 1.7,
-    contrast: 0.09,
-    minIntervalSeconds: 0.2
-  });
-  return { camera, terrain, water };
+  const surfaces = {
+    solid: {
+      materialId,
+      colliders: true,
+      colors: { 1: terrainColor(1), 2: terrainColor(2), 3: terrainColor(3) },
+      mesh: TERRAIN_MESH
+    },
+    primary: {
+      color: [0.047, 0.43, 0.53, 0.92] as const,
+      mesh: LAKE_LIQUID_MESH,
+      frequency: 1.7,
+      contrast: 0.09
+    }
+  };
+  return { camera, surfaces };
 }

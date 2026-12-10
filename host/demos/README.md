@@ -52,7 +52,7 @@ press Escape to close the top layer or exit when no layer is open. `ui5` exercis
 
 `3d16` tests the generic editable-mesh foundation: press **1** to dig, **2** to raise, **R** to flatten, **U** to unload or reload the right region, **B** to reset the physics balls, and **O** to toggle camera orbit. Left and right arrows rotate the camera; Escape exits. The demo builds meshes directly and does not implement voxel storage or planet generation.
 
-The three Planet demos use the default liquid mesher. It combines shallow layers and bulk water before triangulation, simplifies the geometry and assigns flat face normals.
+The three Planet demos use the default liquid mesher. It combines shallow layers and bulk water before triangulation, simplifies the geometry and assigns flat face normals. Their local connections run simulation and meshing in separate workers. The simulation runs every 100 ms, and each realm applies up to five mesh updates per second in its pre-render phase.
 
 `plnt1` uses `@galfus/planet` to generate a 4×4×4-chunk asteroid with two materials, a curved water-filled vein, radial gravity and pore infiltration. The translucent faceted surface displays the materials. Animated flow bands are disabled to make the liquid geometry easier to inspect. Drag with the **right mouse button** to orbit the camera and use the **mouse wheel** to zoom. Press **G** to toggle chunk bounds, **E** to excavate a patch on the near side, **W** to add up to eight cell volumes of water at the vein entrance, and **P** to pause or resume the liquid. The inlet must have enough capacity; wait for water to flow before adding more. Escape exits. This is an in-memory scene without mesh LOD or persistence.
 

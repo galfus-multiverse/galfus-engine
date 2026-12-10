@@ -1,5 +1,10 @@
 import type { VoxelCoord } from './types';
-import { VoxelWorld } from './world';
+import type { VoxelWorld } from './world';
+
+export type PlanetMeshWorld = Pick<
+  VoxelWorld,
+  'cellSize' | 'chunkSize' | 'revision' | 'sampleCell'
+>;
 
 /** Default intensity for the shared one-cell gap filter. */
 export const DEFAULT_MESH_CONNECTIVITY = 0.85;
@@ -25,6 +30,11 @@ export interface ScalarSample {
   readonly materialId: number;
   /** A blocked sample cannot be filled or used to bridge a gap. */
   readonly blocked?: boolean;
+}
+interface ScalarMeshBounds {
+  readonly min: VoxelCoord;
+  readonly max: VoxelCoord;
+  readonly outsideValue: number;
 }
 type Vec = [number, number, number];
 type Point = { position: Vec; normal: Vec; materialId: number; clearance?: number };
@@ -65,10 +75,13 @@ function normalize(v: Vec, fallback: Vec): Vec {
   const length = Math.hypot(...v);
   return length > 1e-12 ? [v[0] / length, v[1] / length, v[2] / length] : fallback;
 }
+const cornerDirections = corners.map((from) =>
+  corners.map((to) => normalize(subtract(to, from), [0, 1, 0]))
+);
 
 /** Reconstruct a chunk surface with consistent tetrahedral subdivision and a two-cell sampling halo. */
 export function buildPlanetMesh(
-  world: VoxelWorld,
+  world: PlanetMeshWorld,
   coord: VoxelCoord,
   color: MaterialColor = () => [1, 1, 1, 1],
   options: PlanetMeshOptions = {}
@@ -107,24 +120,28 @@ export function buildPlanetMesh(
 
 /** @internal Build a cell-centered scalar field using a shared chunk and halo convention. */
 export function buildScalarMesh(
-  world: VoxelWorld,
+  world: PlanetMeshWorld,
   coord: VoxelCoord,
   field: (position: VoxelCoord) => ScalarSample,
   iso: number,
-  color: MaterialColor = () => [1, 1, 1, 1],
+  color: MaterialColor | undefined = undefined,
   connectivity = DEFAULT_MESH_CONNECTIVITY,
   refine?: (
     position: VoxelCoord,
     sample: ScalarSample,
     fieldAt: (position: VoxelCoord) => number
   ) => ScalarSample,
-  surfaceClearance?: (position: VoxelCoord) => number
+  surfaceClearance?: (position: VoxelCoord) => number,
+  bounds?: ScalarMeshBounds
 ): PlanetMesh {
   if (!Number.isFinite(connectivity) || connectivity < 0 || connectivity > 1)
     throw new RangeError('Mesh connectivity must be between 0 and 1');
   const revision = world.revision;
   const subdivisions = 2;
   const chunkSize = world.chunkSize;
+  const originX = coord[0] * chunkSize,
+    originY = coord[1] * chunkSize,
+    originZ = coord[2] * chunkSize;
   const size = chunkSize * subdivisions;
   if (
     coord.length !== 3 ||
@@ -150,11 +167,7 @@ export function buildScalarMesh(
     const index = x + margin + baseSide * (y + margin + baseSide * (z + margin));
     let result = baseSamples[index];
     if (!result) {
-      result = field([
-        coord[0] * chunkSize + x,
-        coord[1] * chunkSize + y,
-        coord[2] * chunkSize + z
-      ]);
+      result = field([originX + x, originY + y, originZ + z]);
       baseSamples[index] = result;
     }
     return result;
@@ -191,9 +204,9 @@ export function buildScalarMesh(
     return result;
   };
   const interpolateField = ([x, y, z]: VoxelCoord): number => {
-    const px = x - coord[0] * chunkSize,
-      py = y - coord[1] * chunkSize,
-      pz = z - coord[2] * chunkSize;
+    const px = x - originX,
+      py = y - originY,
+      pz = z - originZ;
     const bx = Math.floor(px),
       by = Math.floor(py),
       bz = Math.floor(pz);
@@ -211,9 +224,12 @@ export function buildScalarMesh(
             (dz ? fz : 1 - fz);
     return value;
   };
-  for (let z = -1; z <= size + 1; z++)
-    for (let y = -1; y <= size + 1; y++)
-      for (let x = -1; x <= size + 1; x++) {
+  const min = bounds?.min ?? [-1, -1, -1];
+  const max = bounds?.max ?? [size + 1, size + 1, size + 1];
+  const outside = { value: bounds?.outsideValue ?? 0, materialId: 0 };
+  for (let z = min[2]; z <= max[2]; z++)
+    for (let y = min[1]; y <= max[1]; y++)
+      for (let x = min[0]; x <= max[0]; x++) {
         const px = x / subdivisions,
           py = y / subdivisions,
           pz = z / subdivisions;
@@ -226,11 +242,10 @@ export function buildScalarMesh(
         let value = 0,
           materialId = 0,
           best = -Infinity;
-        for (let dz = 0; dz < 2; dz++)
-          for (let dy = 0; dy < 2; dy++)
-            for (let dx = 0; dx < 2; dx++) {
+        for (let dz = 0; dz <= (fz ? 1 : 0); dz++)
+          for (let dy = 0; dy <= (fy ? 1 : 0); dy++)
+            for (let dx = 0; dx <= (fx ? 1 : 0); dx++) {
               const weight = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
-              if (!weight) continue;
               const point = sampleField(bx + dx, by + dy, bz + dz);
               value += point.value * weight;
               const score = point.value * weight;
@@ -241,19 +256,20 @@ export function buildScalarMesh(
             }
         const point = { value, materialId };
         samples[lookup(x, y, z)] = refine
-          ? refine(
-              [coord[0] * chunkSize + px, coord[1] * chunkSize + py, coord[2] * chunkSize + pz],
-              point,
-              interpolateField
-            )
+          ? refine([originX + px, originY + py, originZ + pz], point, interpolateField)
           : point;
       }
-  const sample = (p: Vec) => samples[lookup(...p)]!;
-  const gradient = ([x, y, z]: Vec): Vec => [
-    sample([x - 1, y, z]).value - sample([x + 1, y, z]).value,
-    sample([x, y - 1, z]).value - sample([x, y + 1, z]).value,
-    sample([x, y, z - 1]).value - sample([x, y, z + 1]).value
-  ];
+  const valueAt = (i: number) => samples[i]?.value ?? outside.value;
+  // Each refined point is shared by several cubes and tetrahedra. Calculate
+  // its derivatives and terrain clearance only when it touches a crossing.
+  const gradients: (Vec | undefined)[] = [];
+  const gradient = (i: number): Vec =>
+    (gradients[i] ??= [
+      valueAt(i - 1) - valueAt(i + 1),
+      valueAt(i - side) - valueAt(i + side),
+      valueAt(i - side * side) - valueAt(i + side * side)
+    ]);
+  const clearanceCache: (number | undefined)[] = [];
   const positions: number[] = [],
     normals: number[] = [],
     colors: number[] = [],
@@ -266,10 +282,12 @@ export function buildScalarMesh(
       indices.push(positions.length / 3);
       positions.push(...point.position);
       normals.push(...point.normal);
-      const rgba = color(point.materialId);
-      if (rgba.length !== 4 || !rgba.every(Number.isFinite))
-        throw new Error('Material color must contain four finite values');
-      colors.push(...rgba);
+      if (color) {
+        const rgba = color(point.materialId);
+        if (rgba.length !== 4 || !rgba.every(Number.isFinite))
+          throw new Error('Material color must contain four finite values');
+        colors.push(...rgba);
+      } else colors.push(1, 1, 1, 1);
     }
   };
   const emit = (a: Point, b: Point, c: Point, outward: Vec) => {
@@ -323,24 +341,28 @@ export function buildScalarMesh(
     side * side + side + 1,
     side * side + side
   ];
-  for (let z = 0; z < size; z++)
-    for (let y = 0; y < size; y++)
-      for (let x = 0; x < size; x++) {
+  for (let z = Math.max(0, min[2] - 1); z <= Math.min(size - 1, max[2]); z++)
+    for (let y = Math.max(0, min[1] - 1); y <= Math.min(size - 1, max[1]); y++)
+      for (let x = Math.max(0, min[0] - 1); x <= Math.min(size - 1, max[0]); x++) {
         const start = lookup(x, y, z),
-          inside = samples[start]!.value >= iso;
+          inside = valueAt(start) >= iso;
         let crossing = false;
         for (let i = 1; i < offsets.length; i++)
-          if (samples[start + offsets[i]!]!.value >= iso !== inside) {
+          if (valueAt(start + offsets[i]!) >= iso !== inside) {
             crossing = true;
             break;
           }
         if (!crossing) continue;
         const ps = corners.map(([dx, dy, dz]): Vec => [x + dx, y + dy, z + dz]);
-        const values = offsets.map((offset) => samples[start + offset]!.value);
+        const ids = offsets.map((offset) => start + offset);
+        const values = ids.map(valueAt);
         // Interpolate clearance on the same tetrahedra used by the solid mesh.
         const clearances = surfaceClearance
-          ? ps.map((p) =>
-              surfaceClearance(p.map((v) => (v / subdivisions + 0.5) * world.cellSize) as Vec)
+          ? ps.map(
+              (p, corner) =>
+                (clearanceCache[ids[corner]!] ??= surfaceClearance(
+                  p.map((v) => (v / subdivisions + 0.5) * world.cellSize) as Vec
+                ))
             )
           : undefined;
         for (const tet of tetrahedra) {
@@ -355,9 +377,9 @@ export function buildScalarMesh(
             const pa = ps[a]!,
               pb = ps[b]!;
             const t = (iso - va) / (vb - va);
-            const ga = gradient(pa),
-              gb = gradient(pb);
-            const fallback = normalize(va > vb ? subtract(pb, pa) : subtract(pa, pb), [0, 1, 0]);
+            const ga = gradient(ids[a]!),
+              gb = gradient(ids[b]!);
+            const fallback = va > vb ? cornerDirections[a]![b]! : cornerDirections[b]![a]!;
             // Shading normals can point sideways at sharp transitions. The
             // crossing direction provides the winding for the whole polygon.
             outward ??= fallback;
@@ -377,7 +399,7 @@ export function buildScalarMesh(
               ],
               normal,
               clearance: clearances && clearances[a]! + t * (clearances[b]! - clearances[a]!),
-              materialId: sample(va >= iso ? pa : pb).materialId
+              materialId: (samples[ids[va >= iso ? a : b]!] ?? outside).materialId
             });
           }
           if (polygon.length < 3) continue;

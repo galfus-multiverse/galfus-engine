@@ -1,6 +1,6 @@
 # @galfus/planet
 
-Host-side, browser-compatible in-memory voxel world. It implements solid cells, material properties, procedural flat/spherical generators, edits, queries, smooth mesh construction, a Realm3D adapter, two immiscible liquid phases with animated surfaces, solutes, erosion and sediment. Persistence is later work. The `plnt1` demo in `@galfus/demos` exercises a small editable asteroid and radial liquid flow.
+Host-side, browser-compatible in-memory voxel world. It implements solid cells, material properties, procedural flat/spherical generators, edits, queries, smooth mesh construction, streamed Realm3D integration, two immiscible liquid phases with animated surfaces, solutes, erosion and sediment. The `plnt1`, `plnt2` and `plnt3` demos in `@galfus/demos` exercise the worker pipeline for an editable asteroid, an aquarium and a lake with a waterfall.
 
 ```ts
 import { createSphereGenerator, MaterialRegistry, VoxelWorld } from '@galfus/planet';
@@ -59,7 +59,7 @@ Run `bun test host/planet/test` and `bun scripts/benchmarks/voxel-phase1-browser
 
 The shared terrain and liquid mesher uses `connectivity` (0–1, default 0.85) to reinforce one-cell axial gaps bounded by occupied samples. Set it to 0 to disable this filter. It is a local approximation, not a guarantee that every hole or diagonal gap is closed. It may close narrow passages or conceal a one-cell excavation; choose a lower value when those details matter. Fully solid cells block liquid bridging. The filter does not change stored cells, but `PlanetRealmAdapter` uses the resulting terrain mesh for both rendering and collision, so the collider can differ from the cell simulation. Material assignment stays discrete and deterministic.
 
-An optional fourth argument `{ smoothing: 0..1 }` also filters the sampled density using adjacent cells before extracting the surface. Smoothing and connectivity increase the meshing halo. `PlanetRealmAdapter` tracks solid revisions across that expanded halo; a host calling `buildPlanetMesh` directly must invalidate all affected regions itself. The `plnt1` demo conservatively rebuilds all its regions after a terrain edit.
+An optional fourth argument `{ smoothing: 0..1 }` also filters the sampled density using adjacent cells before extracting the surface. Smoothing and connectivity increase the meshing halo. `PlanetRealmAdapter` tracks solid revisions across that expanded halo. The streamed meshing worker tracks the chunks it reads for each surface. A host calling `buildPlanetMesh` directly must invalidate all affected regions itself.
 
 Create `PlanetRealmAdapter(world, boundRealm, materialId, color?, origin?, transformMesh?, meshOptions?)`, call `addRegion` for desired chunk coordinates and `sync` after edits. `meshOptions` accepts `smoothing` and `connectivity`. The optional mesh transformer receives each generated mesh before publication; geometry changes also affect the collider and the world revision must be retained. The adapter creates and owns one model, geometry and fixed TriMesh collider per region; the caller owns the world, realm and material. `setOrigin` sets a host-selected global offset, and `sync` republishes transforms. `removeRegion` or `dispose` releases adapter resources. Call `sync` before collision queries or physics steps requiring updated results. The adapter owns the world's dirty queue: another consumer or adapter must not consume it concurrently.
 
@@ -193,7 +193,78 @@ The phase 9 workload in `scripts/benchmarks/planet-phase9-browser.ts` exercises 
 
 `LiquidOptions.minTransfer` optionally suppresses individual bulk, pore and density-exchange transfers at or below a cell-volume fraction. It defaults to zero. Suppressed liquid and all its components remain in the source cell; the threshold can leave small gradients and trapped residuals indefinitely and therefore changes gameplay. Tune it for the intended cell scale instead of treating it as physical accuracy. `liquid.stats()` exposes resident wet free and pore cell counts alongside the last leased cell count.
 
-## Browser worker-owned world
+## Streamed planets
+
+Use `attachPlanet(runtime, realm, options)` to render a streamed world. The connection owns the source of voxel data. The attachment owns the client meshing workers and the geometry resources it creates. Simulation and meshing run in separate workers for the local connection. The realm stages ready geometry in `preRender`.
+
+```ts
+import { attachPlanet, createLocalPlanetConnection, type PlanetAuthorityConfig } from '@galfus/planet';
+
+const config: PlanetAuthorityConfig = {
+  materials: [{
+    id: 1, name: 'soil', density: 1.2, hardness: 1, porosity: 0, permeability: 0,
+    compaction: { density: 1, porosity: 1, hardness: 1, permeability: 1 }
+  }],
+  generator: { type: 'flat', materialId: 1, height: 0, compactionDepth: 2 },
+  chunkSize: 8,
+  cellSize: 0.5,
+  maxChunks: 16,
+  bounds: { min: [-1, -1, -1], max: [0, 0, 0] },
+  simulationRegions: [[0, 0, 0]],
+  liquid: { stepSeconds: 0.1, gravity: { type: 'constant', vector: [0, -1, 0] } },
+  scheduler: { maxPending: 1 }
+};
+
+const planet = await attachPlanet(runtime, realm, {
+  connection: createLocalPlanetConnection(config),
+  surfaces: {
+    solid: { materialId, mesh: { smoothing: 0.35 } },
+    primary: { color: [0.05, 0.35, 0.7, 0.9], mesh: { solidMeshOptions: { smoothing: 0.35 } } }
+  }
+});
+planet.setRegions([[0, 0, 0], [-1, 0, 0]]);
+runtime.start();
+
+// During teardown, await planet.dispose() before runtime.dispose().
+```
+
+Set `surfaces.solid.colliders` to create fixed terrain colliders whose shape is committed along with the visual mesh. Call `setRegions` when the visible chunk set changes. The attachment adds the mesher's sampling halo to each subscription and releases chunks that leave it. List nearer regions first. Finite worlds can declare inclusive chunk `bounds`; chunks beyond those bounds are known air. `simulationRegions` is chosen by the authority and can cover areas outside a player's view. Sources may register their own authority worker via `createLocalPlanetConnection(config, { createWorker })` and `servePlanetAuthorityWorker`. The demos use this entry point for their inlets and pumps. On bundlers that require an explicit worker entry, use the connection's `createWorker` option and the attachment's `createMeshWorker` option. The corresponding entry points call `servePlanetAuthorityWorker` and `servePlanetMeshWorker`.
+
+`request` sends commands to the authority. `whenReady` resolves when mesh results are available for the current view. The realm can publish them on subsequent frames. Use `on('ready', callback)`, `on('state', callback)` and `on('error', callback)` for notifications. `stats` reports the published revision, last meshing and publication times, local replica-to-publication latency and geometry counts. A subscription is limited to 4,096 chunks including the halo. Each consumer acknowledges received state and the renderer acknowledges staged mesh groups. The authority coalesces state behind a slow consumer, and the mesh worker allows one group to await renderer acknowledgement. The attachment keeps the previous surfaces visible until the replacement group is staged. Its frame budget controls staging, with at least one geometry processed when a group is pending. `meshBuffers: 'shared'` reuses a shared buffer where available. Transferable buffers are the default.
+
+### Connections
+
+- `createLocalPlanetConnection(config)` starts an authority worker in the host process.
+- `createRemotePlanetConnection({ url, worldId })` subscribes over binary WebSocket frames. Reconnection starts with fresh snapshots for the requested chunks. An edit whose reply was lost is reported as unacknowledged. Add session authentication in the hosting application's WebSocket upgrade policy.
+- `createReplayPlanetConnection({ world, batches })` advances a recording on acknowledgement. It reuses the same replica and mesher as the other strategies.
+
+The remote host can run the authority in its own worker. For example, a Bun host can expose one authority to multiple connections. Authorize commands at the server using the player's authenticated session and game permissions. Omitting the authorization callback makes subscriptions read-only.
+
+```ts
+import { createPlanetSocketHandler, createWorkerPlanetAuthority } from '@galfus/planet';
+
+const authority = await createWorkerPlanetAuthority(config);
+const handler = createPlanetSocketHandler(authority, { worldId: 'lake' });
+const server = Bun.serve({
+  fetch(request, server) {
+    if (server.upgrade(request)) return;
+    return new Response(null, { status: 426 });
+  },
+  websocket: { message: handler.message, close: handler.close }
+});
+
+// During teardown, stop the server and await authority.dispose().
+```
+
+A stream sends a chunk snapshot first, then revisioned patches for changed cells. Cells carry solid material, occupancy and compaction plus liquid amount and flow for each phase. The client requests a fresh snapshot when a patch's base revision is unavailable. The worker reads a consistent copy of the subscribed chunks for each mesh group. Buffers sent by the publisher are separate from the authoritative simulation buffers.
+
+`meshUpdatesPerSecond` defaults to 5. Mesh builds and visible swaps are spaced at least 200 ms apart at that rate. The first group can build as soon as its chunks are available. Subsequent builds wait for the previous swap and capture the latest available replica. Simulation and incoming cell patches continue at the source's cadence, and changes between builds are coalesced. Set the option to `0` to allow meshing as fast as the workers and renderer can process it.
+
+The attachment uses up to four mesh workers by default, based on the number of logical processors. Set `meshWorkers` to override this with a value from 1 to 8. If you supply `createMeshWorker`, return a fresh worker each time. Workers share jobs from the same world revision and publish one coherent group. Liquid sampling is limited to the region influenced by wet cells, including the smoothing and contact halo. In unlimited mode, the workers can prepare one replacement while the renderer stages the previous group. The acknowledgement still gates publication and shared buffer reuse. The default frame budget stages up to eight geometry uploads or 2 ms of work, with at least one upload when needed. Empty chunks consume no geometry uploads.
+
+Run `bun scripts/benchmarks/planet-stream-native.ts` to measure the headless lake's frame publication and realm flush, mesh group duration, time between visible updates, and latency from the local replica to publication. Pass `--mesh-hz=0` to remove the mesh rate limit, `--workers=1` to compare with serial meshing or `--shared` to measure shared buffers. These measurements exclude GPU completion and network latency.
+
+## Low-level worker-owned world
 
 A dedicated worker can own one authoritative in-memory world, its liquid phases, solutes, sediment and scheduler. Put this entry in the worker bundle:
 
