@@ -3,6 +3,7 @@ import { attachDemoPlanet, requestDemoAction } from './demo-planet';
 import { runDemoLoop } from '../common/loop';
 import { createDemoSession, type HostDemoOptions } from '../common/options';
 import { createAsteroidOrbit } from './asteroid-orbit';
+import { createAquariumControls } from './aquarium-controls';
 import { AQUARIUM_LIQUID_MESH, AQUARIUM_REGIONS, AQUARIUM_TERRAIN_MESH } from './aquarium-world';
 
 const terrainColor = (id: number): readonly [number, number, number, number] =>
@@ -55,6 +56,7 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
       AQUARIUM_REGIONS,
       headless
     );
+    let disposeControls: (() => void) | undefined;
     try {
       runtime.multiverse.createInvocation({
         realmId: realm.realmId,
@@ -62,6 +64,9 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
         cameraSlot: 1,
         clearColor: [0.012, 0.018, 0.035, 1]
       });
+      disposeControls = createAquariumControls(runtime, targetId, windowId, (name) =>
+        planet.request({ kind: 'action', name })
+      );
       let paused = false,
         showChunks = false;
       const orbit = createAsteroidOrbit(windowId);
@@ -105,11 +110,15 @@ export async function runDemoPlnt2(options: HostDemoOptions = {}): Promise<void>
         if (!removed) throw new Error('Demo excavation failed');
       }
       console.log(
-        '[plnt2] Right drag: orbit | Wheel: zoom | G: chunk bounds | E: excavate | W: add water | P: pause | Esc: exit'
+        '[plnt2] Water inlet and drain: on-screen switches | Right drag: orbit | Wheel: zoom | G: chunk bounds | E: excavate | W: add water | P: pause | Esc: exit'
       );
       await runDemoLoop(runtime, { windowId, maxFrames, exitKeys: ['escape', 'q'] });
     } finally {
-      await planet.dispose();
+      try {
+        disposeControls?.();
+      } finally {
+        await planet.dispose();
+      }
     }
   } finally {
     runtime.dispose();

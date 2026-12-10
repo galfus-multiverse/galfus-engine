@@ -11,7 +11,7 @@ export interface LiquidOptions {
   readonly gravity: LiquidGravity;
   /** Gameplay transfer coefficient; limited internally for stable steps. */
   readonly mobility?: number;
-  /** Positive gameplay resistance applied to liquid movement through pores. */
+  /** Positive gameplay resistance applied to free-liquid and pore movement. */
   readonly viscosity?: number;
   readonly gravityScale?: number;
   readonly maxFlow?: number;

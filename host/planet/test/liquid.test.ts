@@ -10,7 +10,8 @@ import type { LiquidGravity, VoxelCoord } from '../src';
 
 function setup(
   gravity: LiquidGravity = { type: 'constant', vector: [0, -1, 0] },
-  maxCellsPerStep = 32
+  maxCellsPerStep = 32,
+  viscosity = 1
 ) {
   const materials = new MaterialRegistry([
     {
@@ -33,6 +34,7 @@ function setup(
   const liquid = new LiquidSimulation(world, {
     stepSeconds: 0.05,
     mobility: 20,
+    viscosity,
     gravity,
     maxCellsPerStep
   });
@@ -52,6 +54,78 @@ function close(world: VoxelWorld, scheduler: PlanetScheduler, liquid: LiquidSimu
 }
 
 describe('single-phase liquid', () => {
+  test('free-liquid viscosity resists downward and sideways transfers', () => {
+    const source: VoxelCoord = [0, 0, 0];
+    const transfer = (destination: VoxelCoord, viscosity: number) => {
+      const { world, scheduler, liquid } = setup(undefined, 32, viscosity);
+      try {
+        const regions = [source, destination];
+        for (const region of regions) scheduler.setMode(region, 'active');
+        liquid.addLiquid(source, 0.5);
+        expect(run(scheduler, liquid, regions)).toBe(true);
+        expect(liquid.stats().totalLiquid).toBeCloseTo(0.5, 12);
+        return liquid.getCell(destination).amount;
+      } finally {
+        close(world, scheduler, liquid);
+      }
+    };
+    for (const destination of [
+      [1, 0, 0],
+      [0, -1, 0]
+    ] as const) {
+      const water = transfer(destination, 1);
+      const viscous = transfer(destination, 20);
+      expect(viscous).toBeGreaterThan(0);
+      expect(water / viscous).toBeCloseTo(20, 10);
+    }
+  });
+
+  test('a connected column drives lateral flow across chunk boundaries under local gravity', () => {
+    const localGravity: readonly [LiquidGravity, VoxelCoord][] = [
+      [{ type: 'constant', vector: [0, -1, 0] }, [0, 1, 0]],
+      [{ type: 'constant', vector: [0, 1, 0] }, [0, -1, 0]],
+      [{ type: 'constant', vector: [0, 0, -1] }, [0, 0, 1]],
+      [{ type: 'radial', center: [0.5, -10, 0.5], strength: 1 }, [0, 1, 0]]
+    ];
+    for (const [gravity, upper] of localGravity) {
+      const { world, scheduler, liquid } = setup(gravity);
+      const source: VoxelCoord = [0, 0, 0],
+        destination: VoxelCoord = [1, 0, 0];
+      try {
+        const regions = [source, destination, upper];
+        for (const region of regions) {
+          scheduler.setMode(region, 'active');
+          liquid.addLiquid(region, 0.75);
+        }
+        expect(run(scheduler, liquid, [source, destination])).toBe(true);
+        expect(liquid.getCell(destination).amount).toBeLessThanOrEqual(0.75);
+        expect(run(scheduler, liquid, regions)).toBe(true);
+        expect(liquid.getCell(destination).amount).toBeGreaterThan(0.8);
+        expect(liquid.stats().totalLiquid).toBeCloseTo(2.25, 12);
+      } finally {
+        close(world, scheduler, liquid);
+      }
+    }
+  });
+
+  test('pressure from a falling column stops at an air gap', () => {
+    const { world, scheduler, liquid } = setup();
+    const left: VoxelCoord = [0, 0, 0],
+      right: VoxelCoord = [1, 0, 0],
+      gap: VoxelCoord = [0, 1, 0],
+      upper: VoxelCoord = [0, 2, 0];
+    try {
+      const regions = [left, right, gap, upper];
+      for (const region of regions) scheduler.setMode(region, 'active');
+      for (const region of [left, right, upper]) liquid.addLiquid(region, 0.75);
+      expect(run(scheduler, liquid, regions)).toBe(true);
+      expect(liquid.getCell(gap).amount).toBeGreaterThan(0);
+      expect(liquid.getCell(right).amount).toBe(0.75);
+    } finally {
+      close(world, scheduler, liquid);
+    }
+  });
+
   test('transfers across chunks, conserves mass for 10,000 steps and settles with zero flow', () => {
     const { world, scheduler, liquid } = setup();
     const top: VoxelCoord = [0, 1, 0],

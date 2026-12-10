@@ -242,6 +242,33 @@ test('a wall film absorbs wet cells outwards without drawing a second surface', 
   }
 });
 
+test('a wall film chamfers a dry corner and stays joined along a chunk seam', () => {
+  const { world, liquid } = fixture(-100, { type: 'constant', vector: [0, -1, 0] });
+  try {
+    for (let y = -1; y <= 4; y++) for (let z = 1; z <= 7; z++) world.addSolid([0, y, z], 1, 255);
+    for (let y = 1; y <= 2; y++) for (let z = 3; z <= 5; z++) liquid.addLiquid([1, y, z], 0.6);
+    const options = { connectivity: 0, solidMeshOptions: { connectivity: 0 } };
+    const left = buildLiquidMesh(liquid, [0, 0, 0], options);
+    const right = buildLiquidMesh(liquid, [0, 0, 1], options);
+
+    const seam = boundaryVertices(left, 4.5, 2);
+    expect(seam.length).toBeGreaterThan(0);
+    expect(boundaryVertices(right, 0.5, 2)).toEqual(seam);
+
+    const thickness = (y: number, z: number) =>
+      Math.max(1, ...rayCrossings(right, 0, y, z - 4)) - 1;
+    expect(thickness(2.5, 5.5)).toBeCloseTo(0.6, 1);
+    expect(thickness(3, 5.5)).toBeCloseTo(0.15, 1);
+    expect(thickness(2.5, 6)).toBeGreaterThan(0.1);
+    expect(thickness(2.5, 6)).toBeLessThan(0.24);
+    expect(thickness(2.9, 5.9)).toBeLessThan(0.03);
+    expect(thickness(3, 6)).toBeLessThan(0.01);
+  } finally {
+    liquid.dispose({ discard: true });
+    world.dispose();
+  }
+});
+
 test('bent wet paths thicken a film on slopes facing different directions', () => {
   for (const up of [1, -1]) {
     const world = new VoxelWorld({

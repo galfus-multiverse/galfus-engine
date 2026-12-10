@@ -270,6 +270,28 @@ export function createLiquidSupport(
     heights[group]! += weight * height;
     volumes[group]! += weight * Math.min(1, amount);
   };
+  const contactWeight = ({ x, y, z, axis, wall, lip }: LiquidContact, da: number, db: number) => {
+    const a = Math.abs(da),
+      b = Math.abs(db);
+    const weight = (1 - a) * (1 - b);
+    const taperWall = wall && !lip;
+    if (!taperWall && (!weight || !a || !b)) return weight;
+    const dx = axis === 0 ? 0 : Math.sign(da);
+    const dyA = axis === 0 ? Math.sign(da) : 0;
+    const dyB = axis === 2 ? Math.sign(db) : 0;
+    const dz = axis === 2 ? 0 : Math.sign(db);
+    const dryA = a > 0 && amountAt(x + dx, y + dyA, z) < threshold;
+    const dryB = b > 0 && amountAt(x, y + dyB, z + dz) < threshold;
+    const reach = 0.75;
+    let result = weight;
+    // Give the exposed end of a wall film a slope, including where its
+    // thickness reaches zero. Wet neighbours keep a continuous strip.
+    if (taperWall && dryA) result = Math.min(result, reach - a);
+    if (taperWall && dryB) result = Math.min(result, reach - b);
+    if (weight && dryA && dryB && amountAt(x + dx, y + dyA + dyB, z + dz) < threshold)
+      result = Math.min(result, reach - a - b);
+    return result;
+  };
   return {
     contactAt: ([x, y, z]) => filmContact(x, y, z),
     blocksCell: (x, y, z) => rawSolidAt(x, y, z) === 1,
@@ -331,12 +353,15 @@ export function createLiquidSupport(
             const planeDistance = (position[axis]! - floor) * up;
             if (planeDistance < -1 || planeDistance > 1 || Math.abs(da) > 1 || Math.abs(db) > 1)
               continue;
-            const weight = Math.max(0, 1 - Math.abs(da)) * Math.max(0, 1 - Math.abs(db));
+            const weight = contactWeight(support, da, db);
             contact ??= terrainClearance(position);
             let height = Math.max(planeDistance, contact);
             if (support.lip) {
               const { axis, up, surface } = support.lip;
-              height = Math.max(height, (position[axis]! - surface) * up + weight * amount);
+              height = Math.max(
+                height,
+                (position[axis]! - surface) * up + Math.max(0, weight) * amount
+              );
             }
             if (!support.wall && planeDistance >= 0) {
               const above = [support.x, support.y, support.z] as [number, number, number];
@@ -346,7 +371,7 @@ export function createLiquidSupport(
                 if (adjacent?.wall) {
                   // Continue a wet wall film through the last cell at its base.
                   const distance = (position[adjacent.axis]! - adjacent.floor) * adjacent.up;
-                  if (weight && Math.abs(distance) <= 0.75) {
+                  if (weight > 0 && Math.abs(distance) <= 0.75) {
                     const group = 6 + adjacent.axis * 2 + (adjacent.up > 0 ? 1 : 0);
                     addLayer(group, weight, Math.max(distance, contact), adjacent.amount);
                   }
@@ -361,15 +386,14 @@ export function createLiquidSupport(
             }
             // Extend below the floor for stable gradients; the solid clip
             // removes this hidden part of the field.
-            if (!weight) {
+            if (weight <= 0) {
               // Let the dry end of the layer meet the terrain at zero depth.
               const center = axis === 0 ? support.x : axis === 1 ? support.y : support.z;
               const groundDepth = 1 - Math.abs(floor - center);
-              if (height >= -groundDepth - 1e-9)
-                dryEdge = Math.max(
-                  dryEdge,
-                  height < 0 ? threshold + 1e-7 : threshold - height - 1e-7
-                );
+              if (height >= -groundDepth - 1e-9) {
+                const bias = weight < 0 ? weight : height < 0 ? 1e-7 : -1e-7;
+                dryEdge = Math.max(dryEdge, threshold - Math.max(0, height) + bias);
+              }
               continue;
             }
             const group = (support.wall ? 6 : 0) + axis * 2 + (up > 0 ? 1 : 0);

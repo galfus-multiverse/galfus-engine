@@ -85,6 +85,34 @@ test('plnt2 is registered and runs headlessly', async () => {
   await demo!.run({ headless: true, maxFrames: 2 });
 }, 30000);
 
+test('the continuous inlet and drain can be switched independently', () => {
+  const scene = createAquariumWorld();
+  const drainCell = [-4, -4, 0] as const;
+  try {
+    scene.liquid.addLiquid(drainCell, 0.75);
+    const start = scene.liquid.stats();
+    expect(scene.toggleInlet()).toBe(false);
+    expect(scene.feedInlet()).toBeCloseTo(-0.4, 10);
+    expect(scene.liquid.stats().sourceTotal).toBe(start.sourceTotal);
+    expect(scene.liquid.getCell(drainCell).amount).toBeCloseTo(0.35, 10);
+
+    expect(scene.toggleDrain()).toBe(false);
+    scene.liquid.addLiquid(drainCell, 0.4);
+    expect(scene.feedInlet()).toBe(0);
+    expect(scene.liquid.getCell(drainCell).amount).toBeCloseTo(0.75, 10);
+
+    expect(scene.toggleInlet()).toBe(true);
+    expect(scene.feedInlet()).toBeCloseTo(0.72, 10);
+    expect(scene.liquid.getCell(drainCell).amount).toBeCloseTo(0.75, 10);
+
+    expect(scene.toggleDrain()).toBe(true);
+    scene.feedInlet();
+    expect(scene.liquid.getCell(drainCell).amount).toBeCloseTo(0.35, 10);
+  } finally {
+    scene.dispose();
+  }
+});
+
 test('spreading aquarium water stays thin at its outer edge', () => {
   const scene = createAquariumWorld();
   try {

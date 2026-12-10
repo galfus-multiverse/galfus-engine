@@ -12,7 +12,11 @@ import {
 } from '../src';
 import type { LiquidGravity, VoxelCoord } from '../src';
 
-function setup(gravity: LiquidGravity = { type: 'constant', vector: [0, -1, 0] }, minTransfer = 0) {
+function setup(
+  gravity: LiquidGravity = { type: 'constant', vector: [0, -1, 0] },
+  minTransfer = 0,
+  secondaryViscosity = 1
+) {
   const base = {
     density: 1,
     hardness: 1,
@@ -41,7 +45,7 @@ function setup(gravity: LiquidGravity = { type: 'constant', vector: [0, -1, 0] }
   const phases = new ImmiscibleSimulation(liquid, {
     primaryDensity: 1,
     secondaryDensity: 0.5,
-    secondaryViscosity: 1,
+    secondaryViscosity,
     separationRate: 10
   });
   return { world, scheduler, liquid, phases };
@@ -57,6 +61,31 @@ function step(
 }
 
 describe('immiscible liquids', () => {
+  test('a pure secondary phase has its own free-flow resistance', () => {
+    const { world, scheduler, liquid, phases } = setup(undefined, 0, 20);
+    const source: VoxelCoord = [0, 0, 0],
+      side: VoxelCoord = [1, 0, 0],
+      below: VoxelCoord = [0, -1, 0];
+    const regions = [source, side, below];
+    try {
+      for (const region of regions) scheduler.setMode(region, 'active');
+      phases.add(source, 0.5);
+      step(scheduler, liquid, regions);
+      expect(phases.getCell(side).secondary).toBeCloseTo(0.5 / 120, 12);
+      expect(phases.getCell(below).secondary).toBeCloseTo(1.5 / 120, 12);
+      expect(phases.totals().free).toBeCloseTo(0.5, 12);
+    } finally {
+      for (const region of regions) {
+        const amount = phases.getCell(region).secondary;
+        if (amount) phases.remove(region, amount);
+      }
+      phases.dispose();
+      liquid.dispose();
+      scheduler.dispose();
+      world.dispose();
+    }
+  });
+
   test('separates in full cells and carries primary solute and sediment', () => {
     const { scheduler, liquid, phases } = setup();
     const top: VoxelCoord = [0, 1, 0],

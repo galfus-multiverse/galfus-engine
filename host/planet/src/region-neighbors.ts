@@ -15,6 +15,16 @@ export function positiveRegionNeighbors(regions: readonly VoxelCoord[]): Int32Ar
   return result;
 }
 
+/** Negative-face counterparts of the same leased region links. */
+export function negativeRegionNeighbors(positive: Int32Array): Int32Array {
+  const negative = new Int32Array(positive.length).fill(-1);
+  for (let face = 0; face < positive.length; face++) {
+    const next = positive[face]!;
+    if (next >= 0) negative[next * 3 + (face % 3)] = Math.floor(face / 3);
+  }
+  return negative;
+}
+
 /** Mark positive faces touching at least one initially occupied cell. */
 export function occupiedFaceMask(
   size: number,
@@ -27,12 +37,7 @@ export function occupiedFaceMask(
   const count = size ** 3,
     total = count * regions.length,
     strides = [1, size, size * size];
-  const negative = new Int32Array(positive.length).fill(-1);
-  for (let r = 0; r < regions.length; r++)
-    for (let axis = 0; axis < 3; axis++) {
-      const next = positive[r * 3 + axis]!;
-      if (next >= 0) negative[next * 3 + axis] = r;
-    }
+  const negative = negativeRegionNeighbors(positive);
   const mask = new Uint8Array(total);
   const mark = (a: number) => {
     if (!first[a] && !second?.[a]) return;
@@ -69,7 +74,7 @@ export function neighborCellIndices(
 ): number[] {
   const count = size ** 3,
     strides = [1, size, size * size];
-  const negative = new Int32Array(positive.length).fill(-1);
+  const negative = new Int32Array(regions.length * 3).fill(-1);
   for (let r = 0; r < regions.length; r++)
     for (let axis = 0; axis < 3; axis++) {
       const next = positive[r * 3 + axis]!;
@@ -111,12 +116,7 @@ export function adjacentOccupiedMask(
   const count = size ** 3,
     total = count * regions.length,
     strides = [1, size, size * size];
-  const negative = new Int32Array(positive.length).fill(-1);
-  for (let r = 0; r < regions.length; r++)
-    for (let axis = 0; axis < 3; axis++) {
-      const next = positive[r * 3 + axis]!;
-      if (next >= 0) negative[next * 3 + axis] = r;
-    }
+  const negative = negativeRegionNeighbors(positive);
   const mask = new Uint8Array(total);
   for (let a = 0; a < total; a++) {
     if (!occupied[a]) continue;

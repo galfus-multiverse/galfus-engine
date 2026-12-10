@@ -6,12 +6,8 @@ import { createLakeWorld, LAKE_REGIONS } from './lake-world';
 type Demo = 'plnt1' | 'plnt2' | 'plnt3';
 
 servePlanetAuthorityWorker<Demo>(globalThis as unknown as Worker, (demo): PlanetAuthorityWorld => {
-  const scene =
-    demo === 'plnt1'
-      ? createAsteroidWorld()
-      : demo === 'plnt2'
-        ? createAquariumWorld()
-        : createLakeWorld();
+  const aquarium = demo === 'plnt2' ? createAquariumWorld() : undefined;
+  const scene = demo === 'plnt1' ? createAsteroidWorld() : (aquarium ?? createLakeWorld());
   const regions =
     demo === 'plnt1' ? ASTEROID_REGIONS : demo === 'plnt2' ? AQUARIUM_REGIONS : LAKE_REGIONS;
   const axes = [0, 1, 2] as const;
@@ -26,12 +22,14 @@ servePlanetAuthorityWorker<Demo>(globalThis as unknown as Worker, (demo): Planet
     },
     stepSeconds: scene.liquid.stepSeconds,
     step() {
-      if ('feedInlet' in scene && typeof scene.feedInlet === 'function') scene.feedInlet();
+      aquarium?.feedInlet();
       scene.step();
     },
     request(command) {
       if (command.kind !== 'action') throw new Error('Unsupported demo command');
       if (command.name === 'addWater') return scene.addWater();
+      if (aquarium && (command.name === 'toggleInlet' || command.name === 'toggleDrain'))
+        return Number(aquarium[command.name]());
       if (
         command.name === 'excavate' &&
         'excavate' in scene &&

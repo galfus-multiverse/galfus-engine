@@ -89,6 +89,8 @@ export function createAquariumWorld() {
   for (const position of inlet.slice(0, 12)) liquid.addLiquid(position, 0.75);
   // A small pool makes the basin visible while the elevated water falls into it.
   for (let x = 1; x <= 6; x++) for (let z = -4; z <= 1; z++) liquid.addLiquid([x, -4, z], 0.75);
+  let inletEnabled = true,
+    drainEnabled = true;
   return {
     world,
     liquid,
@@ -100,27 +102,39 @@ export function createAquariumWorld() {
     },
     feedInlet() {
       let added = 0;
-      for (let z = -2; z <= 1; z++) {
-        const position: VoxelCoord = [-5, 1, z];
-        const available = 1 - liquid.getCell(position).amount;
-        const amount = Math.min(0.18, available);
-        if (amount > 0) {
-          liquid.addLiquid(position, amount);
-          added += amount;
+      if (inletEnabled) {
+        for (let z = -2; z <= 1; z++) {
+          const position: VoxelCoord = [-5, 1, z];
+          const available = 1 - liquid.getCell(position).amount;
+          const amount = Math.min(0.18, available);
+          if (amount > 0) {
+            liquid.addLiquid(position, amount);
+            added += amount;
+          }
         }
       }
       // Drain the spillway's receiving basin once it has enough water
       // to show the thicker film at the foot of the wall.
-      for (let x = -4; x <= -3; x++)
-        for (let z = -4; z <= 3; z++) {
-          const position: VoxelCoord = [x, -4, z];
-          const excess = liquid.getCell(position).amount - 0.35;
-          if (excess > 0) {
-            liquid.removeLiquid(position, excess);
-            added -= excess;
+      if (drainEnabled) {
+        for (let x = -4; x <= -3; x++)
+          for (let z = -4; z <= 3; z++) {
+            const position: VoxelCoord = [x, -4, z];
+            const excess = liquid.getCell(position).amount - 0.35;
+            if (excess > 0) {
+              liquid.removeLiquid(position, excess);
+              added -= excess;
+            }
           }
-        }
+      }
       return added;
+    },
+    toggleInlet() {
+      inletEnabled = !inletEnabled;
+      return inletEnabled;
+    },
+    toggleDrain() {
+      drainEnabled = !drainEnabled;
+      return drainEnabled;
     },
     addWater() {
       let added = 0;

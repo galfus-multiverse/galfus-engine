@@ -1,5 +1,6 @@
 import { faceGravity } from './liquid-gravity';
 import { computePorousExchange } from './liquid-porous';
+import { createLateralPressure } from './liquid-pressure';
 import { neighborCellIndices, occupiedFaceMask, positiveRegionNeighbors } from './region-neighbors';
 import type { LiquidSimulation } from './liquid';
 import type { PlanetScheduler, RegionStepLease } from './scheduler';
@@ -88,9 +89,16 @@ export function runLiquidStep(
     const candidates = dense
       ? firstRing
       : neighborCellIndices(size, lease.regions, regionNeighbors, firstRing);
+    const stepMobility = liquid.stepSeconds * liquid.mobility;
+    const conductance = (viscosity: number) => Math.min(1 / 6, stepMobility / viscosity / 6);
+    const freeRate = conductance(liquid.viscosity);
+    const secondaryViscosity = store.phase?.secondaryViscosity ?? liquid.viscosity;
+    const phaseRates =
+      secondaryViscosity === liquid.viscosity ? undefined : new Float64Array(total);
     let snapshotRegion = -1;
     let snapshot: ReturnType<typeof world.getChunk> | undefined;
     let chunk: ChunkAccess | undefined;
+    let secondary: Float64Array | undefined;
     for (const global of candidates) {
       const r = Math.floor(global / count),
         i = global % count,
@@ -99,6 +107,7 @@ export function runLiquidStep(
         const coord = lease.regions[r]!;
         snapshot = world.getChunk(coord);
         chunk = store.find(coord);
+        secondary = phaseRates ? store.phase?.copySecondary(coord, false) : undefined;
         snapshotRegion = r;
       }
       const amount = chunk?.amount[i] ?? 0,
@@ -106,6 +115,15 @@ export function runLiquidStep(
       if (!Number.isFinite(amount) || amount < 0 || amount > capacity)
         throw new Error('Invalid liquid capacity');
       masses[offset + i] = amount;
+      if (phaseRates && amount) {
+        const fraction = (secondary?.[i] ?? 0) / amount;
+        phaseRates[offset + i] = conductance(
+          Math.max(
+            Number.MIN_VALUE,
+            (1 - fraction) * liquid.viscosity + fraction * secondaryViscosity
+          )
+        );
+      }
       caps[offset + i] = capacity;
       remaining[offset + i] = amount;
       room[offset + i] = capacity - amount;
@@ -136,7 +154,13 @@ export function runLiquidStep(
         if (poreCapacity > 0 && prop.permeability > 0) hasPermeablePores = true;
       }
     }
-    const factor = Math.min(1 / 6, (liquid.stepSeconds * liquid.mobility) / 6);
+    const lateralPressure = createLateralPressure(
+      liquid,
+      lease.regions,
+      regionNeighbors,
+      masses,
+      caps
+    );
     const directions = [fx, fy, fz];
     const faces = occupiedFaceMask(
       size,
@@ -176,9 +200,12 @@ export function runLiquidStep(
             axis,
             world.cellSize
           );
-          const proposal =
-            (masses[a]! / caps[a]! - masses[b]! / caps[b]! + liquid.gravityScale * gravity) *
-            factor;
+          const drive =
+            masses[a]! / caps[a]! -
+            masses[b]! / caps[b]! +
+            liquid.gravityScale * gravity +
+            (lateralPressure?.(a, b, gravity) ?? 0);
+          const proposal = drive * (phaseRates?.[drive > 0 ? a : b] ?? freeRate);
           if (!Number.isFinite(proposal)) throw new RangeError('Non-finite liquid transfer');
           if (proposal !== 0) visit(a, b, axis, proposal);
         }
@@ -404,7 +431,9 @@ export function runLiquidStep(
       total,
       candidates.length,
       performance.now() - start,
-      total * (11 * 8 + 5 + (poreMass ? 24 : 0)) + porousWorkBytes
+      total *
+        (11 * 8 + 5 + (poreMass ? 24 : 0) + (lateralPressure ? 8 : 0) + (phaseRates ? 8 : 0)) +
+        porousWorkBytes
     );
     return true;
   } catch (error) {
