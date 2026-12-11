@@ -198,13 +198,24 @@ The phase 9 workload in `scripts/benchmarks/planet-phase9-browser.ts` exercises 
 Use `attachPlanet(runtime, realm, options)` to render a streamed world. The connection owns the source of voxel data. The attachment owns the client meshing workers and the geometry resources it creates. Simulation and meshing run in separate workers for the local connection. The realm stages ready geometry in `preRender`.
 
 ```ts
-import { attachPlanet, createLocalPlanetConnection, type PlanetAuthorityConfig } from '@galfus/planet';
+import {
+  attachPlanet,
+  createLocalPlanetConnection,
+  type PlanetAuthorityConfig
+} from '@galfus/planet';
 
 const config: PlanetAuthorityConfig = {
-  materials: [{
-    id: 1, name: 'soil', density: 1.2, hardness: 1, porosity: 0, permeability: 0,
-    compaction: { density: 1, porosity: 1, hardness: 1, permeability: 1 }
-  }],
+  materials: [
+    {
+      id: 1,
+      name: 'soil',
+      density: 1.2,
+      hardness: 1,
+      porosity: 0,
+      permeability: 0,
+      compaction: { density: 1, porosity: 1, hardness: 1, permeability: 1 }
+    }
+  ],
   generator: { type: 'flat', materialId: 1, height: 0, compactionDepth: 2 },
   chunkSize: 8,
   cellSize: 0.5,
@@ -222,7 +233,10 @@ const planet = await attachPlanet(runtime, realm, {
     primary: { color: [0.05, 0.35, 0.7, 0.9], mesh: { solidMeshOptions: { smoothing: 0.35 } } }
   }
 });
-planet.setRegions([[0, 0, 0], [-1, 0, 0]]);
+planet.setRegions([
+  [0, 0, 0],
+  [-1, 0, 0]
+]);
 runtime.start();
 
 // During teardown, await planet.dispose() before runtime.dispose().
