@@ -31,6 +31,42 @@ export interface GeometryData {
 export const VERTEX_STRIDE_BYTES = 136;
 export const MORPH_VERTEX_STRIDE_BYTES = 48;
 
+/** Validates semantic geometry before replacing an existing resource. */
+export function validateGeometryData(data: GeometryData): void {
+  if (data.positions.length === 0 || data.positions.length % 3 !== 0) {
+    throw new Error('Geometry positions must contain one or more complete vertices.');
+  }
+  const vertexCount = data.positions.length / 3;
+  const attributes: [string, Float32Array | Uint32Array | Uint16Array | undefined, number][] = [
+    ['positions', data.positions, 3],
+    ['normals', data.normals, 3],
+    ['uvs', data.uvs, 2],
+    ['uv1', data.uv1, 2],
+    ['tangents', data.tangents, 4],
+    ['colors', data.colors, 4],
+    ['joints0', data.joints0, 4],
+    ['weights0', data.weights0, 4],
+    ['joints1', data.joints1, 4],
+    ['weights1', data.weights1, 4]
+  ];
+  for (const [name, values, components] of attributes) {
+    if (!values) continue;
+    if (values.length !== vertexCount * components || !values.every(Number.isFinite)) {
+      throw new Error(`Geometry ${name} must contain finite values for every vertex.`);
+    }
+  }
+  if (
+    !Number.isInteger(data.topology ?? 3) ||
+    (data.topology ?? 3) < 0 ||
+    (data.topology ?? 3) > 4
+  ) {
+    throw new Error('Invalid geometry topology.');
+  }
+  if (data.indices?.some((index) => index >= vertexCount)) {
+    throw new Error('Geometry index is outside the vertex buffer.');
+  }
+}
+
 /**
  * Packs separate semantic attribute arrays into the canonical 136-byte packed layout.
  */
@@ -131,7 +167,7 @@ export function packGeometryData(data: GeometryData): {
 
   let indices: Uint32Array;
   if (data.indices) {
-    indices = data.indices instanceof Uint32Array ? data.indices : new Uint32Array(data.indices);
+    indices = new Uint32Array(data.indices);
   } else {
     indices = new Uint32Array(vertexCount);
     for (let k = 0; k < vertexCount; k++) {
@@ -214,11 +250,16 @@ export function prepareMorphTargets(
   const count =
     vertexCount ??
     (vertexDataByteLength === undefined ? undefined : vertexDataByteLength / VERTEX_STRIDE_BYTES);
-  if (!count || !Number.isInteger(count)) throw new Error('Morph targets require a vertex count');
+  if (count === undefined || count <= 0 || !Number.isInteger(count)) {
+    throw new Error('Morph targets require a positive vertex count');
+  }
+  if (vertexDataByteLength !== undefined && count * VERTEX_STRIDE_BYTES !== vertexDataByteLength) {
+    throw new Error('Morph target vertex count does not match geometry');
+  }
   const packed =
     targetData instanceof Uint8Array
       ? { targetData, targetCount: targetData.byteLength / (count * MORPH_VERTEX_STRIDE_BYTES) }
       : packMorphTargets(targetData, count);
   if (!Number.isInteger(packed.targetCount)) throw new Error('Invalid morph target data length');
-  return { data: packed.targetData, count: packed.targetCount };
+  return { data: packed.targetData.slice(), count: packed.targetCount };
 }

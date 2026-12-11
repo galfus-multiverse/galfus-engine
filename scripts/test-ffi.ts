@@ -227,6 +227,45 @@ galfus.realm3dCreateModel(
   { position: [10, 20, 30], scale: [2, 2, 2] }
 );
 galfus.realm3dCreateModel(20, 2, { geometryId: 2, materialId: 1, boneOffset: 0, boneCount: 1 }, {});
+// Geometry uploads copy their input, replacement preserves model IDs, and invalid updates are atomic.
+const dynamicVertices = triangleVertices.slice();
+const dynamicView = new DataView(dynamicVertices.buffer);
+const dynamicIndices = new Uint32Array([0, 1, 2]);
+galfus.realm3dCreateGeometry(20, 30, 3, dynamicVertices, dynamicVertices.length, dynamicIndices, 3);
+galfus.realm3dCreateModel(20, 3, { geometryId: 30, materialId: 1 }, {});
+dynamicView.setFloat32(0, -3, true);
+if (galfus.realm3dGetModelAabb(20, 3).min[0] !== -1)
+  throw new Error('Geometry retained host memory');
+galfus.realm3dCreateGeometry(20, 30, 3, dynamicVertices, dynamicVertices.length, dynamicIndices, 3);
+if (galfus.realm3dGetModelAabb(20, 3).min[0] !== -3) throw new Error('Geometry replacement failed');
+dynamicView.setFloat32(0, NaN, true);
+for (const [id, vertices, len, indices, count] of [
+  [30, dynamicVertices, dynamicVertices.length, dynamicIndices, 3],
+  [30, triangleVertices, triangleVertices.length, new Uint32Array([3]), 1],
+  [0xffffffff, triangleVertices, triangleVertices.length, dynamicIndices, 3],
+  [30, triangleVertices, triangleVertices.length + 1, dynamicIndices, 3]
+] as const) {
+  let rejected = false;
+  try {
+    galfus.realm3dCreateGeometry(20, id, 3, vertices, len, indices, count);
+  } catch {
+    rejected = true;
+  }
+  if (!rejected) throw new Error('Invalid geometry replacement was accepted');
+}
+if (galfus.realm3dGetModelAabb(20, 3).min[0] !== -3)
+  throw new Error('Invalid replacement changed geometry');
+galfus.realm3dCreateGeometry(
+  20,
+  30,
+  3,
+  triangleVertices,
+  triangleVertices.length,
+  new Uint32Array(),
+  0
+);
+galfus.realm3dDestroyModel(20, 3);
+galfus.realm3dDestroyGeometry(20, 30);
 galfus.realm3dUpdateBones(
   20,
   2,

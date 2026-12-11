@@ -23,6 +23,7 @@
     "verbatimModuleSyntax": true,
     "noEmit": true,
     "paths": {
+      "@galfus/planet": ["./host/planet/src/index.ts"],
       "@galfus/transport-types": ["./host/transport-types/src/index.ts"],
       "@galfus/transport-bun": ["./host/transport-bun/src/index.ts"],
       "@galfus/transport-node": ["./host/transport-node/src/index.ts"],

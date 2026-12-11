@@ -86,7 +86,7 @@ export const realm3dFunctions: FunctionSpec[] = [
   {
     cName: 'galfus_realm_3d_create_geometry',
     methodName: 'realm3dCreateGeometry',
-    doc: 'Registers or updates 3D geometry from canonical binary vertex and index buffers.',
+    doc: 'Registers or replaces 3D geometry by logical ID, copying buffers and atomically updating dependent TriMesh colliders. Empty vertices are rejected; empty indices draw and collide with nothing. Replacement clears morph targets.',
     params: [
       { name: 'realmId', type: 'u32', doc: 'Logical ID of the 3D Realm.' },
       { name: 'geometryId', type: 'u32', doc: 'Logical ID of the Geometry.' },
@@ -515,7 +515,7 @@ export const realm3dFunctions: FunctionSpec[] = [
   {
     cName: 'galfus_realm_3d_destroy_geometry',
     methodName: 'realm3dDestroyGeometry',
-    doc: 'Destroys an existing 3D geometry entity.',
+    doc: 'Destroys geometry and removes dependent TriMesh physical shapes; colliders remain registered until destroyed or geometry is recreated.',
     params: [
       { name: 'realmId', type: 'u32', doc: 'Logical ID of the 3D Realm.' },
       { name: 'geometryId', type: 'u32', doc: 'Logical ID of the Geometry.' }

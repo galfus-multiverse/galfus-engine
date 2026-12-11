@@ -8,6 +8,9 @@ import { runDemoMv1 } from './multiverse/mv1-split';
 import { runDemoMv2 } from './multiverse/mv2-rtt-reuse';
 import { runDemoMv3 } from './multiverse/mv3-cycle';
 import { runDemoMv4 } from './multiverse/mv4-anti-aliasing';
+import { runDemoPlnt1 } from './planet/plnt1-asteroid';
+import { runDemoPlnt2 } from './planet/plnt2-aquarium';
+import { runDemoPlnt3 } from './planet/plnt3-lake';
 import { runDemoAnchor1 } from './physics/anchor1-kinematic';
 import { runDemoPhys2d1 } from './physics/phys2d1-arena';
 import { runDemoPhys2d2 } from './physics/phys2d2-chains';
@@ -38,6 +41,7 @@ import { runDemo3d12 } from './realm3d/d3d12-ik-layers';
 import { runDemo3d13 } from './realm3d/d3d13-decals-projectors-tattoos';
 import { runDemo3d14 } from './realm3d/d3d14-culling-lod';
 import { runDemo3d15 } from './realm3d/d3d15-pom';
+import { runDemo3d16 } from './realm3d/d3d16-editable-mesh';
 import { runDemoUi1 } from './ui/ui1-pointer-wheel-image';
 import { runDemoUi2 } from './ui/ui2-panels-layout';
 import { runDemoUi3 } from './ui/ui3-components';
@@ -52,6 +56,7 @@ export type DemoCategory =
   | 'UI'
   | 'Physics & Anchors'
   | 'Multiverse'
+  | 'Planet (plnt)'
   | 'Realm 3D'
   | 'Realm 2D & Animation';
 
@@ -60,6 +65,7 @@ export const DEMO_CATEGORIES: readonly DemoCategory[] = [
   'UI',
   'Physics & Anchors',
   'Multiverse',
+  'Planet (plnt)',
   'Realm 3D',
   'Realm 2D & Animation'
 ] as const;
@@ -75,6 +81,33 @@ export interface DemoDescriptor {
 }
 
 export const DEMO_CATALOG: readonly DemoDescriptor[] = [
+  {
+    id: 'plnt1',
+    aliases: ['planet-asteroid', 'voxel-asteroid'],
+    title: 'Voxel Asteroid and Radial Water',
+    category: 'Planet (plnt)',
+    tags: ['planet', 'voxel', 'asteroid', 'water', 'radial-gravity', 'terrain'],
+    description: 'A small editable asteroid with porous materials and radial liquid flow.',
+    run: runDemoPlnt1
+  },
+  {
+    id: 'plnt2',
+    aliases: ['planet-aquarium', 'voxel-aquarium'],
+    title: 'Voxel Aquarium and Layered Terrain',
+    category: 'Planet (plnt)',
+    tags: ['planet', 'voxel', 'aquarium', 'water', 'gravity', 'terrain'],
+    description: 'A layered editable aquarium with downward gravity and flowing water.',
+    run: runDemoPlnt2
+  },
+  {
+    id: 'plnt3',
+    aliases: ['planet-lake', 'voxel-lake'],
+    title: 'Small Voxel Lake',
+    category: 'Planet (plnt)',
+    tags: ['planet', 'voxel', 'lake', 'waterfall', 'water', 'shoreline', 'terrain'],
+    description: 'A small lake with a recirculating waterfall and shallow banks.',
+    run: runDemoPlnt3
+  },
   // 1. Host & Interaction (4 demos)
   {
     id: 'tutorial',
@@ -487,6 +520,16 @@ export const DEMO_CATALOG: readonly DemoDescriptor[] = [
     description:
       'Steep Parallax Occlusion Mapping on procedural beveled stone bricks alongside a live snow heightmap mutated via partial updateTexture uploads.',
     run: runDemo3d15
+  },
+  {
+    id: '3d16',
+    aliases: ['editable-mesh', 'dynamic-terrain', 'voxel-foundation'],
+    title: 'Editable Mesh Regions & Live Collision',
+    category: 'Realm 3D',
+    tags: ['3d', 'procedural', 'terrain', 'dynamic-mesh', 'trimesh', 'physics'],
+    description:
+      'Edit adjoining mesh regions, observe synchronized physics, and unload or reload one region.',
+    run: runDemo3d16
   },
 
   // 5. Realm 2D & Animation (4 demos)

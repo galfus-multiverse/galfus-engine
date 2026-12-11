@@ -14,6 +14,10 @@ use serde::Serialize;
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuManagerDiagnostics {
+    pub adapter_name: String,
+    pub adapter_backend: String,
+    pub adapter_device_type: String,
+    pub adapter_driver: String,
     pub buffers: BufferManagerStats,
     pub textures: TextureManagerStats,
     pub samplers: SamplerManagerStats,
@@ -200,7 +204,12 @@ impl GpuManager {
 
     /// Returns diagnostic statistics across all GPU resource registries.
     pub fn diagnostic_stats(&self) -> GpuManagerDiagnostics {
+        let adapter = self.context.adapter_info();
         GpuManagerDiagnostics {
+            adapter_name: adapter.name.clone(),
+            adapter_backend: format!("{:?}", adapter.backend),
+            adapter_device_type: format!("{:?}", adapter.device_type),
+            adapter_driver: adapter.driver.clone(),
             buffers: self.buffers.diagnostic_stats(),
             textures: self.textures.diagnostic_stats(),
             samplers: self.samplers.diagnostic_stats(),

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
+mod colliders;
 mod poses;
+pub use colliders::PreparedMeshCollider3D;
 mod shapes;
 
 use galfus_realm_core::collision::Collider3D;
@@ -341,99 +343,6 @@ impl PhysicsWorld3D {
         } else {
             false
         }
-    }
-
-    /// Attaches or synchronizes a canonical 3D collider into Rapier with model scaling.
-    pub fn sync_collider(
-        &mut self,
-        entity_id: u32,
-        collider: &Collider3D,
-        desc: Option<&RigidBodyDesc3D>,
-        scale: [f32; 3],
-    ) {
-        self.sync_collider_with_mesh(entity_id, collider, desc, scale, None);
-    }
-
-    /// Attaches or synchronizes a canonical 3D collider into Rapier with optional triangle mesh data.
-    pub fn sync_collider_with_mesh(
-        &mut self,
-        entity_id: u32,
-        collider: &Collider3D,
-        desc: Option<&RigidBodyDesc3D>,
-        scale: [f32; 3],
-        mesh_data: Option<(&[[f32; 3]], &[u32])>,
-    ) {
-        self.remove_collider(collider.id);
-        let local = collider
-            .local_matrix
-            .map_or(Mat4::IDENTITY, |m| Mat4::from_cols_array(&m));
-        if local.determinant() == 0.0 {
-            return;
-        }
-        let (local_scale, rotation, _) = local.to_scale_rotation_translation();
-        let sx = (scale[0] * local_scale.x).abs().max(1e-4);
-        let sy = (scale[1] * local_scale.y).abs().max(1e-4);
-        let sz = (scale[2] * local_scale.z).abs().max(1e-4);
-        let position =
-            local.transform_point3(Vec3::from_array(collider.offset)) * Vec3::from_array(scale);
-
-        let Some(shape) = shapes::build_rapier_shape_3d(&collider.shape, sx, sy, sz, mesh_data)
-        else {
-            return;
-        };
-
-        let desc = desc.or_else(|| self.body_descs.get(&entity_id));
-        let explicit_mass = desc.and_then(|d| d.mass).is_some();
-        let restitution = desc.map(|d| d.restitution).unwrap_or(0.2);
-        let friction = desc.map(|d| d.friction).unwrap_or(0.5);
-
-        let builder = ColliderBuilder::new(shape)
-            .translation(position)
-            .rotation(rotation.to_scaled_axis())
-            .restitution(restitution)
-            .friction(friction)
-            .sensor(collider.sensor)
-            .enabled(collider.active)
-            .active_events(ActiveEvents::COLLISION_EVENTS)
-            .active_collision_types(
-                ActiveCollisionTypes::default() | ActiveCollisionTypes::KINEMATIC_FIXED,
-            )
-            .collision_groups(InteractionGroups::new(
-                Group::from_bits_truncate(collider.layer),
-                Group::from_bits_truncate(collider.mask),
-                InteractionTestMode::default(),
-            ));
-
-        let body_handle = self.entity_to_body.get(&entity_id).copied();
-
-        let builder = if explicit_mass {
-            builder.density(0.0)
-        } else {
-            builder
-        };
-
-        let col_handle = if let Some(rb_handle) = body_handle {
-            self.collider_set.insert_with_parent(
-                builder.build(),
-                rb_handle,
-                &mut self.rigid_body_set,
-            )
-        } else {
-            self.collider_set.insert(builder.build())
-        };
-
-        if let Some(handle) = body_handle
-            && let Some(body) = self.rigid_body_set.get_mut(handle)
-        {
-            body.recompute_mass_properties_from_colliders(&self.collider_set);
-        }
-
-        self.entity_to_colliders
-            .entry(entity_id)
-            .or_default()
-            .push(col_handle);
-        self.collider_to_entity
-            .insert(col_handle, (entity_id, collider.id));
     }
 
     /// Applies an impulse to an entity's rigid body.

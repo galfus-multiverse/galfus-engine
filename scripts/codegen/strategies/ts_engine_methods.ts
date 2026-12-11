@@ -155,6 +155,16 @@ export function engineMethodLines(
       lines.push('  }');
       continue;
     }
+    if (fn.methodName === 'realm3dCreateGeometry') {
+      lines.push(
+        "    if (!Number.isSafeInteger(vertexDataLen) || vertexDataLen < 0 || vertexDataLen > vertexData.byteLength || !Number.isSafeInteger(indexCount) || indexCount < 0 || indexCount > indices.length) throw new GalfusError('Geometry buffer length exceeds the supplied array');"
+      );
+      lines.push(
+        '    this._addon.realm3dCreateGeometry(realmId, geometryId, topology, vertexData.subarray(0, vertexDataLen), vertexDataLen, indices.subarray(0, indexCount), indexCount);'
+      );
+      lines.push('  }');
+      continue;
+    }
 
     // Prepare call args, parsing JSON strings to objects if passed as string
     const callArgs = fn.params

@@ -55,9 +55,11 @@ import {
   type GeometryData,
   type MorphTargetData,
   packGeometryData,
-  prepareMorphTargets
+  prepareMorphTargets,
+  validateGeometryData
 } from './geometry';
 import { registerPrimitiveMethods } from './primitive-factory';
+import { replaceGeometryResource } from './dynamic-geometry';
 import { resolveCameraId, resolveEmitterId, storeCameraLookAt } from './resource-ids';
 import { SkinningSolveSystem } from './skinning';
 import { type Realm3DResourceProvider, Realm3DSyncSystem } from './sync';
@@ -111,15 +113,12 @@ export class Realm3D implements RealmConnector, Realm3DResourceProvider {
   get isDisposed(): boolean {
     return this._disposed;
   }
-
   getGeometries(): Iterable<GeometryResourceEntry> {
     return this._geometries.values();
   }
-
   getMaterials(): Iterable<MaterialResourceEntry> {
     return this._materials.values();
   }
-
   get id(): number {
     return this.realmId;
   }
@@ -134,7 +133,6 @@ export class Realm3D implements RealmConnector, Realm3DResourceProvider {
     if (this._physics !== val) this._physics?.dispose();
     this._physics = val;
   }
-
   allocateResourceId(): number {
     const id = this._nextResourceLogicalId++;
     assertValidLogicalId(id, 'ResourceId');
@@ -148,17 +146,14 @@ export class Realm3D implements RealmConnector, Realm3DResourceProvider {
     this.resources.bindEngine(engine);
     engine.realm3dCreate(this.realmId);
   }
-
   destroyInstancedModel(instancedModelId: number): void {
     this._engine?.realm3dDestroyInstancedModel(this.realmId, instancedModelId);
   }
-
   preRender(context: SystemContext): void {
     if (this._disposed) return;
     this.world.stepPreRender(context);
     this._preRenderSteppedFrame = context.frameId;
   }
-
   sync(context: SystemContext): void {
     if (this._disposed) return;
     if (this._preRenderSteppedFrame !== context.frameId) {
@@ -172,12 +167,10 @@ export class Realm3D implements RealmConnector, Realm3DResourceProvider {
       this._pendingMorphWeights.clear();
     }
   }
-
   postRender(context: SystemContext): void {
     if (this._disposed) return;
     this.world.stepPostRender(context);
   }
-
   reset(): void {
     if (this._disposed) throw new Error('Cannot reset a disposed Realm3D.');
     this.world.reset();
@@ -196,7 +189,6 @@ export class Realm3D implements RealmConnector, Realm3DResourceProvider {
     }
     this._physics?.reset();
   }
-
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
@@ -328,17 +320,27 @@ export class Realm3D implements RealmConnector, Realm3DResourceProvider {
     this._materials.set(materialId, { materialId, desc, isDirty: true });
     return { materialId };
   }
-
   destroyMaterial(materialId: number): void {
     this._materials.delete(materialId);
   }
-
   createGeometry(data: GeometryData | Primitive3DKind): { geometryId: number } {
+    if ('positions' in data) validateGeometryData(data);
     const geometryId = this.allocateResourceId();
     const primitive: Primitive3DKind =
       'positions' in data ? { kind: 'custom', ...packGeometryData(data) } : data;
     this._geometries.set(geometryId, { geometryId, primitive, isDirty: true });
     return { geometryId };
+  }
+
+  /** Stages a copied replacement; morph targets are cleared and TriMesh physics updates on sync. */
+  updateGeometry(geometryId: number, data: GeometryData): void {
+    replaceGeometryResource(
+      geometryId,
+      data,
+      this._geometries,
+      this.world,
+      this._pendingMorphWeights
+    );
   }
 
   destroyGeometry(geometryId: number): void {

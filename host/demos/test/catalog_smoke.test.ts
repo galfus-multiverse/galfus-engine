@@ -8,12 +8,12 @@ import {
 } from '../src/catalog';
 
 describe('@galfus/demos catalog & headless smoke suite', () => {
-  it('registers all 46 demos across 6 categories with unique IDs', () => {
-    expect(DEMO_CATALOG.length).toBe(46);
-    expect(DEMO_CATEGORIES.length).toBe(6);
+  it('registers all 50 demos across 7 categories with unique IDs', () => {
+    expect(DEMO_CATALOG.length).toBe(50);
+    expect(DEMO_CATEGORIES.length).toBe(7);
 
     const ids = new Set(DEMO_CATALOG.map((d) => d.id));
-    expect(ids.size).toBe(46);
+    expect(ids.size).toBe(50);
 
     for (const cat of DEMO_CATEGORIES) {
       const entries = filterDemosByCategory(cat);
@@ -24,6 +24,10 @@ describe('@galfus/demos catalog & headless smoke suite', () => {
   it('resolves demos by exact ID, alias, and fuzzy search query', () => {
     expect(findDemo('ui1')?.id).toBe('ui1');
     expect(findDemo('3d5')?.id).toBe('3d5');
+    expect(findDemo('editable-mesh')?.id).toBe('3d16');
+    expect(findDemo('voxel-asteroid')?.id).toBe('plnt1');
+    expect(findDemo('voxel-aquarium')?.id).toBe('plnt2');
+    expect(findDemo('voxel-lake')?.id).toBe('plnt3');
     expect(findDemo('textured-particles-3d')?.id).toBe('3d5');
     expect(findDemo('phys3d2')?.id).toBe('phys3d2');
     expect(findDemo('hinge-3d')?.id).toBe('phys3d3');
@@ -74,7 +78,7 @@ describe('@galfus/demos catalog & headless smoke suite', () => {
   }, 60000);
 
   it('runs all Realm 3D feature demos headlessly', async () => {
-    const r3dIds = ['3d1', '3d2', '3d3', '3d4', '3d6', '3d7', '3d8', '3d9', '3d10'];
+    const r3dIds = ['3d1', '3d2', '3d3', '3d4', '3d6', '3d7', '3d8', '3d9', '3d10', '3d16'];
     for (const id of r3dIds) {
       const demo = findDemo(id);
       expect(demo).toBeDefined();
