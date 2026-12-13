@@ -456,7 +456,9 @@ fn sample_shadow_layer(
     }
     let shadow_uv = clamp(vec2<f32>(shadow_ndc.x * 0.5 + 0.5, -shadow_ndc.y * 0.5 + 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     let bias = 0.00008 + 0.00022 * slope;
-    let ref_depth = clamp(shadow_ndc.z - bias, 0.0, 1.0);
+    // Reverse-Z (near = 1.0, far = 0.0, compare = GreaterEqual): adding bias pushes ref_depth
+    // slightly closer to the light so flat surfaces beyond ~5 units do not self-shadow.
+    let ref_depth = clamp(shadow_ndc.z + bias, 0.0, 1.0);
     // 3x3 Gaussian-tent PCF kernel paired with hardware bilinear comparison filtering.
     // Shrinks filter radius on steep grazing slopes to avoid ridge bleed at cube edges.
     let texel = mix(0.85, 0.35, slope) / 2048.0;

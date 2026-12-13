@@ -71,4 +71,10 @@ mod tests {
         assert!(REALM_3D_SHADER.contains("mix(1.0, tex_ao.r, material.refraction_params.w)"));
         assert!(REALM_3D_SHADER.contains("* occlusion * in.instance_pbr.w"));
     }
+
+    #[test]
+    fn reverse_z_shadow_sampling_adds_depth_bias() {
+        assert!(REALM_3D_SHADER.contains("clamp(shadow_ndc.z + bias, 0.0, 1.0)"));
+        assert!(!REALM_3D_SHADER.contains("clamp(shadow_ndc.z - bias, 0.0, 1.0)"));
+    }
 }
