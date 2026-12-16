@@ -225,7 +225,11 @@ describe('@galfus/gltf-loader', () => {
     const wall2 = wallSubFactory.instantiate({ transform: { position: [2, 0, 0] } });
 
     expect(wall1.getEntityByName('Wall_Piece')).toBeDefined();
+    expect(wall1.getEntityByName('Door_Piece')).toBeUndefined();
+    expect(wall1.entities.length).toBe(2); // Root container + Wall_Piece
     expect(wall2.getEntityByName('Wall_Piece')).toBeDefined();
+    expect(wall2.getEntityByName('Door_Piece')).toBeUndefined();
+    expect(wall2.entities.length).toBe(2);
 
     // An individually disposed instance must no longer be retained by the sub-factory.
     wall1.dispose();

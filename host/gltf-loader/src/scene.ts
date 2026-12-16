@@ -22,6 +22,62 @@ export interface SpawnedSceneResult {
 }
 
 /**
+ * Collects all glTF node indices reachable from `candidateRoots`, including
+ * descendants via `node.children` and any `skin.joints` / `skin.skeleton` nodes
+ * referenced by reachable skinned nodes.
+ */
+function collectReachableNodeIndices(gltf: GlTF, candidateRoots: number[]): Set<number> {
+  const nodes = gltf.nodes ?? [];
+  const allowed = new Set<number>();
+  const stack: number[] = [];
+
+  for (const rootIdx of candidateRoots) {
+    if (rootIdx >= 0 && rootIdx < nodes.length && !allowed.has(rootIdx)) {
+      allowed.add(rootIdx);
+      stack.push(rootIdx);
+    }
+  }
+
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    const node = nodes[idx];
+    if (!node) continue;
+
+    if (node.children) {
+      for (const childIdx of node.children) {
+        if (childIdx >= 0 && childIdx < nodes.length && !allowed.has(childIdx)) {
+          allowed.add(childIdx);
+          stack.push(childIdx);
+        }
+      }
+    }
+
+    if (node.skin !== undefined) {
+      const skin = gltf.skins?.[node.skin];
+      if (skin) {
+        if (
+          skin.skeleton !== undefined &&
+          skin.skeleton >= 0 &&
+          skin.skeleton < nodes.length &&
+          !allowed.has(skin.skeleton)
+        ) {
+          allowed.add(skin.skeleton);
+          stack.push(skin.skeleton);
+        }
+        for (const jointIdx of skin.joints) {
+          if (jointIdx >= 0 && jointIdx < nodes.length && !allowed.has(jointIdx)) {
+            allowed.add(jointIdx);
+            stack.push(jointIdx);
+          }
+        }
+      }
+    }
+  }
+
+  return allowed;
+}
+
+/**
  * Checks whether a glTF node passes the user-provided import filter.
  */
 function shouldImportNode(nodeDesc: ModelNodeDesc, options?: ModelImportOptions): boolean {
@@ -73,13 +129,35 @@ export function spawnSceneGraph(
 
   // Determine root nodes: either user-specified or from active glTF scene
   let candidateRoots: number[] = [];
-  if (rootNodeIndices && rootNodeIndices.length > 0) {
+  if (rootNodeIndices !== undefined) {
     candidateRoots = rootNodeIndices;
   } else {
     const activeSceneIdx = gltf.scene ?? 0;
     const activeScene = gltf.scenes?.[activeSceneIdx];
-    candidateRoots = activeScene?.nodes ?? (nodeCount > 0 ? [0] : []);
+    if (activeScene?.nodes) {
+      candidateRoots = activeScene.nodes;
+    } else if (nodeCount > 0) {
+      const childIndices = new Set<number>();
+      for (let i = 0; i < nodeCount; i++) {
+        const children = gltf.nodes![i]!.children;
+        if (children) {
+          for (const childIdx of children) {
+            childIndices.add(childIdx);
+          }
+        }
+      }
+      for (let i = 0; i < nodeCount; i++) {
+        if (!childIndices.has(i)) {
+          candidateRoots.push(i);
+        }
+      }
+      if (candidateRoots.length === 0) {
+        candidateRoots = [0];
+      }
+    }
   }
+
+  const allowedNodeIndices = collectReachableNodeIndices(gltf, candidateRoots);
 
   // 1. Create a root container entity for this instance
   const rootEntityId = realm.createSpatialNode({
@@ -133,6 +211,7 @@ export function spawnSceneGraph(
 
   // 2. Instantiate Nodes as ECS entities (or GPU Instanced Models)
   for (let nIdx = 0; nIdx < nodeCount; nIdx++) {
+    if (!allowedNodeIndices.has(nIdx)) continue;
     const node = gltf.nodes![nIdx]!;
     const nodeDesc: ModelNodeDesc = {
       index: nIdx,
@@ -321,6 +400,7 @@ export function spawnSceneGraph(
   }
 
   // 3. Connect Hierarchy Relationships via Anchor HierarchyCoordinator
+  const attachedToParent = new Set<number>();
   for (let nIdx = 0; nIdx < nodeCount; nIdx++) {
     const parentEntityId = nodeEntityMap.get(nIdx);
     if (parentEntityId === undefined) continue;
@@ -331,16 +411,26 @@ export function spawnSceneGraph(
         const childEntityId = nodeEntityMap.get(childIdx);
         if (childEntityId !== undefined) {
           realm.hierarchy.attach(childEntityId, parentEntityId);
+          attachedToParent.add(childIdx);
         }
       }
     }
   }
 
-  // 4. Attach Candidate Roots to Instance Root Container
+  // 4. Attach Candidate Roots (and any unparented skin joint roots) to Instance Root Container
+  const attachedToRoot = new Set<number>();
   for (const rootIdx of candidateRoots) {
+    if (attachedToParent.has(rootIdx) || attachedToRoot.has(rootIdx)) continue;
     const rootChildEntityId = nodeEntityMap.get(rootIdx);
     if (rootChildEntityId !== undefined) {
       realm.hierarchy.attach(rootChildEntityId, rootEntityId);
+      attachedToRoot.add(rootIdx);
+    }
+  }
+  for (const [nIdx, entityId] of nodeEntityMap) {
+    if (!attachedToParent.has(nIdx) && !attachedToRoot.has(nIdx)) {
+      realm.hierarchy.attach(entityId, rootEntityId);
+      attachedToRoot.add(nIdx);
     }
   }
 
