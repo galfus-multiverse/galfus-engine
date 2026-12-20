@@ -2,6 +2,7 @@ import type { InteractiveCallback, InteractiveEventType } from '@galfus/engine';
 import type { UiLayoutStyleDesc, UiNodeKindDesc } from '@galfus/transport-types';
 import type { UiComponentStyleKind, UiStyle, UiStyleState, UiTokenOverrides } from '../style/theme';
 import type { ComponentRoot } from './root';
+import type { UiPanelProperties, UiSpritePanelProperties, UiTextProperties } from './types';
 import type { UiActivationCallback, UiInteractionState } from './interaction';
 import type { KeyboardEvent } from '@galfus/transport-types';
 
@@ -142,10 +143,7 @@ export class UiPanelComponent extends UiComponent {
   get children(): readonly UiComponent[] {
     return this.owner.childrenOf(this.id);
   }
-  addPanel(
-    properties: Omit<UiNodeKindDesc, 'type'> = {},
-    layout: UiLayoutStyleDesc = {}
-  ): UiPanelComponent {
+  addPanel(properties: UiPanelProperties = {}, layout: UiLayoutStyleDesc = {}): UiPanelComponent {
     return this.owner.addNode(
       this.id,
       { ...properties, type: 'panel' },
@@ -153,7 +151,7 @@ export class UiPanelComponent extends UiComponent {
     ) as UiPanelComponent;
   }
   addSpritePanel(
-    properties: Omit<UiNodeKindDesc, 'type'> = {},
+    properties: UiSpritePanelProperties = {},
     layout: UiLayoutStyleDesc = {}
   ): UiSpritePanelComponent {
     return this.owner.addNode(
@@ -165,7 +163,7 @@ export class UiPanelComponent extends UiComponent {
   addText(
     text: string,
     fontSize?: number,
-    properties: Omit<UiNodeKindDesc, 'type' | 'text' | 'fontSize'> = {},
+    properties: UiTextProperties = {},
     layout: UiLayoutStyleDesc = {}
   ): UiTextComponent {
     return this.owner.addNode(
@@ -174,7 +172,7 @@ export class UiPanelComponent extends UiComponent {
       layout
     ) as UiTextComponent;
   }
-  setProperties(properties: Omit<UiNodeKindDesc, 'type'>): this {
+  setProperties(properties: UiPanelProperties): this {
     this.owner.setPanelProperties(this.id, properties);
     return this;
   }
@@ -190,6 +188,10 @@ export class UiPanelComponent extends UiComponent {
 
 /** A staged sprite panel with UV-only updates. */
 export class UiSpritePanelComponent extends UiPanelComponent {
+  override setProperties(properties: UiSpritePanelProperties): this {
+    this.owner.setPanelProperties(this.id, properties);
+    return this;
+  }
   setSpriteUvRect(uvRect: [number, number, number, number]): this {
     this.owner.setSpriteUvRect(this.id, uvRect);
     return this;

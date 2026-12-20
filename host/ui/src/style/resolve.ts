@@ -116,21 +116,23 @@ export function resolveComponentStyle(
     apply(config.states?.[state], tokens, baseText, kind, layout);
   }
   apply(config.style, tokens, baseText, kind, layout);
-  const ownText: InheritedText = {};
-  for (const key of [
-    'fontFamily',
-    'fontAxes',
-    'fontSize',
-    'fontWeight',
-    'italic',
-    'lineHeight',
-    'color'
-  ] as const) {
-    const value = directKind[key];
-    if (value !== undefined) Object.assign(ownText, { [key]: structuredClone(value) });
+  if (type === 'text') {
+    const ownText: InheritedText = {};
+    for (const key of [
+      'fontFamily',
+      'fontAxes',
+      'fontSize',
+      'fontWeight',
+      'italic',
+      'lineHeight',
+      'color'
+    ] as const) {
+      const value = directKind[key];
+      if (value !== undefined) Object.assign(ownText, { [key]: structuredClone(value) });
+    }
+    Object.assign(baseText, ownText);
+    Object.assign(kind, baseText);
   }
-  Object.assign(baseText, ownText);
-  if (type === 'text') Object.assign(kind, baseText);
   for (const [key, value] of Object.entries(directKind)) {
     if (value !== undefined) Object.assign(kind, { [key]: structuredClone(value) });
   }
