@@ -11,13 +11,46 @@ import type { StyledNode } from '../style/reconcile';
 
 export type ComponentSyncState = 'pending' | 'synced' | 'failed' | 'disposed';
 
+/** Direct visual properties accepted by a `panel` component (excludes text-only fields). */
+export type UiPanelProperties = Pick<
+  UiNodeKindDesc,
+  | 'backgroundColor'
+  | 'opacity'
+  | 'borderColor'
+  | 'borderColors'
+  | 'borderWidth'
+  | 'borderRadius'
+  | 'clip'
+>;
+
+/** Direct visual properties accepted by a `spritePanel` component. */
+export type UiSpritePanelProperties = UiPanelProperties &
+  Pick<
+    UiNodeKindDesc,
+    'textureId' | 'uvRect' | 'samplerIndex' | 'tintColor' | 'sliceBorder' | 'imageMode'
+  >;
+
+/** Direct typography and wrapping properties accepted by a `text` component. */
+export type UiTextProperties = Pick<
+  UiNodeKindDesc,
+  | 'fontWeight'
+  | 'italic'
+  | 'lineHeight'
+  | 'fontFamily'
+  | 'fontAxes'
+  | 'color'
+  | 'wrap'
+  | 'align'
+  | 'multiline'
+>;
+
 export interface ComponentRootOptions {
   readonly width: number;
   readonly height: number;
   /** Closing this window disposes the root. Omit for a realm shared by multiple targets. */
   readonly windowId?: number;
   readonly transform?: Transform2DProps;
-  readonly panel?: Omit<UiNodeKindDesc, 'type'>;
+  readonly panel?: UiPanelProperties;
   readonly layout?: Omit<UiLayoutStyleDesc, 'width' | 'height'>;
   readonly theme?: UiThemeOverrides;
 }

@@ -4,7 +4,7 @@ import { createRuntime } from '@galfus/engine';
 import { createBunTransport } from '@galfus/transport-bun';
 import { setup } from '../../engine/test/interactive-fixture';
 import { advanceFrame } from '../../demos/test/test-helpers';
-import { createUi, createUiTheme, mergeUiTheme } from '../src/index';
+import { createUi, createUiTheme, mergeUiTheme, UiButton, UiInputText } from '../src/index';
 
 describe('component themes and style inheritance', () => {
   it('merges token and component overrides without mutating inputs', () => {
@@ -215,6 +215,51 @@ describe('component themes and style inheritance', () => {
       context.discardChanges();
       expect(context.getTheme().tokens.colors.accent).toEqual([0.2, 0.5, 1, 1]);
       expect(panel.resolvedStyle.kind.backgroundColor).toEqual([0.2, 0.5, 1, 1]);
+      ui.dispose();
+    } finally {
+      runtime.dispose();
+    }
+  });
+
+  it('rejects text-only fields on panel properties and does not inherit stray panel directKind color', () => {
+    const { runtime, realm } = setup();
+    try {
+      const ui = createUi(runtime);
+      const context = ui.createComponentRoot(realm, {
+        width: 320,
+        height: 180,
+        theme: {
+          components: {
+            inputText: { base: { color: [0.9, 0.9, 0.9, 1] } },
+            button: { base: { color: [0.2, 0.8, 0.4, 1] } }
+          }
+        },
+        panel: {
+          backgroundColor: [0, 0, 0, 0],
+          // @ts-expect-error Panel properties must not accept text-only `color`.
+          color: [0, 0, 0, 0]
+        }
+      });
+      // Stray text fields on panel directKind must not poison descendant text colors at runtime.
+      const defaultText = context.root.addText('Default');
+      expect(defaultText.resolvedStyle.kind.color).toEqual([1, 1, 1, 1]);
+
+      const container = context.root.addPanel({
+        backgroundColor: [0.1, 0.1, 0.1, 1],
+        // @ts-expect-error addPanel properties must not accept text-only `color`.
+        color: [0, 0, 0, 0]
+      });
+      const input = new UiInputText(ui, container, { width: 200, height: 32, value: 'tag' });
+      const button = new UiButton(container, { label: 'Add' });
+
+      expect(input.textNode.resolvedStyle.kind.color).toEqual([0.9, 0.9, 0.9, 1]);
+      expect(button.labelNode?.resolvedStyle.kind.color).toEqual([0.2, 0.8, 0.4, 1]);
+
+      // Explicit setStyle({ color }) on a panel still inherits cleanly to descendants.
+      container.setStyle({ color: [0.4, 0.4, 0.4, 1] });
+      const inheritedText = container.addText('Inherited');
+      expect(inheritedText.resolvedStyle.kind.color).toEqual([0.4, 0.4, 0.4, 1]);
+      expect(input.textNode.resolvedStyle.kind.color).toEqual([0.4, 0.4, 0.4, 1]);
       ui.dispose();
     } finally {
       runtime.dispose();

@@ -37,6 +37,7 @@ import {
   type ComponentSyncState,
   type NodeRecord,
   syncRootCollider,
+  type UiSpritePanelProperties,
   validateComponentRootOptions
 } from './types';
 import {
@@ -397,7 +398,7 @@ export class ComponentRoot {
     });
   }
   /** @internal */
-  setPanelProperties(id: number, properties: Omit<UiNodeKindDesc, 'type'>): void {
+  setPanelProperties(id: number, properties: UiSpritePanelProperties): void {
     this.requireNode(id, 'panel');
     this.updateNode(id, (node) => {
       node.kind = structuredClone({ ...properties, type: node.kind.type });
